@@ -26,7 +26,7 @@ its JIT code cache. The identical APK passes on a re-run, so the crash is a
 transient emulator flake, not a hatter bug.
 
 The shipped mitigation (see `test/android/retryable-crash.sh`, wired into
-`run_with_retry` in `nix/emulator-all.nix`) retries the transient crash instead
+`run_with_retry` in `nix/emulator.nix`) retries the transient crash instead
 of failing the job on first hit. That makes CI resilient but does not remove the
 crash. Removing it means executing arm code on an arm CPU (option 1) or on a
 real device (option 2). hatter is a **public** repo, which is decisive for what
@@ -55,7 +55,7 @@ action supports macOS with Hypervisor.Framework, and `hannesa2/action-android-ar
 exists specifically for Apple Silicon arm64 android.
 
 Cost is engineering, not money. The android job is a bespoke nix harness
-(`nix/emulator-all.nix`) tightly coupled to Linux. Two sub-paths:
+(`nix/emulator.nix`) tightly coupled to Linux. Two sub-paths:
 
 - **(a) Faithful port:** run the android build and emulator under nix on
   `aarch64-darwin`. Keeps nix reproducibility, but is uncertain: nixpkgs'

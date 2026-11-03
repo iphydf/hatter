@@ -1,7 +1,8 @@
 package me.jappie.hatter;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
@@ -37,6 +38,7 @@ import android.media.ImageReader;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.Looper;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -46,8 +48,40 @@ import android.net.NetworkCapabilities;
 import android.Manifest;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.content.res.TypedArray;
+import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
+import androidx.appcompat.app.AppCompatActivity;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.color.DynamicColors;
+import com.google.android.material.color.MaterialColors;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
+import android.widget.CompoundButton;
+import android.widget.FrameLayout;
+import android.widget.ListView;
+import android.util.TypedValue;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.text.NumberFormat;
+import java.util.Arrays;
+import java.util.WeakHashMap;
+import java.util.function.Consumer;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.view.Choreographer;
@@ -63,7 +97,7 @@ import android.widget.EditText;
  * Java_me_jappie_hatter_HatterActivity_* regardless of
  * which subclass the runtime object is.
  */
-public class HatterActivity extends Activity implements View.OnClickListener {
+public class HatterActivity extends AppCompatActivity implements View.OnClickListener {
 
     static {
         System.loadLibrary("hatter");
@@ -71,6 +105,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
 
     private native void renderUI();
     private native void onButtonClick(View view);
+    private native void onLongPress(int callbackId);
     private native void onTextChange(View view, String text);
     private native void onLifecycleCreate();
     private native void onLifecycleStart();
@@ -79,6 +114,13 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     private native void onLifecycleStop();
     private native void onLifecycleDestroy();
     private native void onLifecycleLowMemory();
+    private native boolean onBackPressedNative();
+    private native void onNotificationOpenedNative(byte[] key);
+    private native int onLazyBindNative(int listId, int rowId, int position);
+    private native long lazyItemKeyNative(int listId, int position);
+    private native long lazyItemShapeNative(int listId, int position);
+    private native View nodeViewNative(int nodeId);
+    private native void onFilePickedNative(byte[] path, byte[] name, long size);
     private native void onPermissionResult(int requestCode, int statusCode);
     private native void onSecureStorageResult(int requestId, int statusCode, String value);
     private native void onBleScanResult(String deviceName, String deviceAddress, int rssi,
@@ -135,8 +177,9 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     private final java.util.HashMap<String, BluetoothDevice> bleScannedDevices =
         new java.util.HashMap<>();
 
-    private LocationManager locationManager;
-    private LocationListener locationListener;
+    // Static, so a recreated activity stops the updates the one before started.
+    private static LocationManager locationManager;
+    private static LocationListener locationListener;
 
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -157,19 +200,31 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     private boolean animationLoopRunning;
 
     /**
-     * Map a permission code (from PermissionBridge.h) to an Android permission string.
+     * Map a permission code (from PermissionBridge.h) to the Android
+     * permissions it asks for, any of which grants it.
      * Must match the PERMISSION_* constants in the C header.
      */
-    private String permissionCodeToString(int permissionCode) {
+    private String[] permissionsOf(int permissionCode) {
         switch (permissionCode) {
-            case 0: return Manifest.permission.ACCESS_FINE_LOCATION;
-            case 1: return Manifest.permission.BLUETOOTH_SCAN;
-            case 2: return Manifest.permission.CAMERA;
-            case 3: return Manifest.permission.RECORD_AUDIO;
-            case 4: return Manifest.permission.READ_CONTACTS;
-            case 5: return Manifest.permission.READ_EXTERNAL_STORAGE;
+            // Together, so the user may allow approximate location instead.
+            case 0: return new String[] {
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
+            case 1: return new String[] {Manifest.permission.BLUETOOTH_SCAN};
+            case 2: return new String[] {Manifest.permission.CAMERA};
+            case 3: return new String[] {Manifest.permission.RECORD_AUDIO};
+            case 4: return new String[] {Manifest.permission.READ_CONTACTS};
+            case 5: return new String[] {Manifest.permission.READ_EXTERNAL_STORAGE};
             default: return null;
         }
+    }
+
+    private boolean anyGranted(String[] permissions) {
+        for (String permission : permissions) {
+            if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -178,16 +233,16 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      * requestId: opaque ID passed back in the result callback.
      */
     public void requestPermission(int permissionCode, int requestId) {
-        String permission = permissionCodeToString(permissionCode);
-        if (permission == null) {
+        String[] permissions = permissionsOf(permissionCode);
+        if (permissions == null) {
             onPermissionResult(requestId, 1); // PERMISSION_DENIED
             return;
         }
-        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+        if (anyGranted(permissions)) {
             onPermissionResult(requestId, 0); // PERMISSION_GRANTED
             return;
         }
-        requestPermissions(new String[]{ permission }, requestId);
+        requestPermissions(permissions, requestId);
     }
 
     /**
@@ -195,15 +250,19 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      * Returns 0 (PERMISSION_GRANTED) or 1 (PERMISSION_DENIED).
      */
     public int checkPermission(int permissionCode) {
-        String permission = permissionCodeToString(permissionCode);
-        if (permission == null) return 1;
-        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ? 0 : 1;
+        String[] permissions = permissionsOf(permissionCode);
+        return permissions != null && anyGranted(permissions) ? 0 : 1;
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        int statusCode = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) ? 0 : 1;
+        int statusCode = 1;
+        for (int result : grantResults) {
+            if (result == PackageManager.PERMISSION_GRANTED) {
+                statusCode = 0;
+            }
+        }
         onPermissionResult(requestCode, statusCode);
     }
 
@@ -708,8 +767,9 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     public void showDialog(final int requestId, String title, String message,
                            String btn1, String btn2, String btn3) {
         final boolean[] buttonPressed = {false};
+        asking = activity -> activity.showDialog(requestId, title, message, btn1, btn2, btn3);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
         builder.setTitle(title);
         builder.setMessage(message);
 
@@ -717,6 +777,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 buttonPressed[0] = true;
+                asking = null;
                 onDialogResult(requestId, 0); // DIALOG_BUTTON_1
             }
         });
@@ -726,6 +787,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
                     buttonPressed[0] = true;
+                    asking = null;
                     onDialogResult(requestId, 1); // DIALOG_BUTTON_2
                 }
             });
@@ -736,6 +798,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
                     buttonPressed[0] = true;
+                    asking = null;
                     onDialogResult(requestId, 2); // DIALOG_BUTTON_3
                 }
             });
@@ -745,6 +808,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
             @Override
             public void onDismiss(DialogInterface dialog) {
                 if (!buttonPressed[0]) {
+                    asking = null;
                     onDialogResult(requestId, 3); // DIALOG_DISMISSED
                 }
             }
@@ -761,26 +825,64 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      */
     public void showBottomSheet(final int requestId, String title, String items) {
         final boolean[] itemSelected = {false};
+        asking = activity -> activity.showBottomSheet(requestId, title, items);
         String[] itemLabels = items.split("\n");
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle(title);
-        builder.setItems(itemLabels, new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
+        final BottomSheetDialog sheet = new BottomSheetDialog(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, 0, dp(16));
+        list.addView(sheetRow(title, com.google.android.material.R.attr.textAppearanceTitleMedium));
+        for (int i = 0; i < itemLabels.length; i++) {
+            final int which = i;
+            TextView row = sheetRow(itemLabels[i], com.google.android.material.R.attr.textAppearanceBodyLarge);
+            row.setBackgroundResource(resolve(android.R.attr.selectableItemBackground));
+            row.setOnClickListener(v -> {
                 itemSelected[0] = true;
+                asking = null;
+                sheet.dismiss();
                 onBottomSheetResult(requestId, which);
-            }
-        });
-        builder.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            });
+            list.addView(row);
+        }
+        sheet.setContentView(list);
+        sheet.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialog) {
                 if (!itemSelected[0]) {
+                    asking = null;
                     onBottomSheetResult(requestId, -1); // BOTTOM_SHEET_DISMISSED
                 }
             }
         });
-        builder.show();
+        sheet.show();
+    }
+
+    /** A line of a bottom sheet, as tall as a list item. */
+    private TextView sheetRow(String text, int appearance) {
+        TextView row = new TextView(this);
+        row.setText(text);
+        row.setTextAppearance(resolve(appearance));
+        row.setMinHeight(dp(56));
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(24), 0, dp(24), 0);
+        return row;
+    }
+
+    /** The resource a theme attribute names. */
+    private int resolve(int attribute) {
+        TypedValue value = new TypedValue();
+        getTheme().resolveAttribute(attribute, value, true);
+        return value.resourceId;
+    }
+
+    private int dp(int size) {
+        return Math.round(size * getResources().getDisplayMetrics().density);
+    }
+
+    /** Say something short, under the app's content. */
+    static void tell(Activity activity, CharSequence text) {
+        Snackbar.make(activity.findViewById(android.R.id.content), text, Snackbar.LENGTH_SHORT).show();
     }
 
     /**
@@ -914,11 +1016,26 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     }
 
     /**
-     * Start receiving GPS location updates. Called from native code via JNI.
-     * Uses LocationManager (AOSP built-in) with GPS_PROVIDER.
+     * Start or stop location updates on the UI thread, for the activity alive
+     * then. Called from native code via JNI, from any thread.
+     */
+    static void locationUpdates(boolean on) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            HatterActivity activity = created.get();
+            if (!on) {
+                stopLocationUpdates();
+            } else if (activity != null && !activity.isDestroyed()) {
+                activity.startLocationUpdates();
+            }
+        });
+    }
+
+    /**
+     * Start receiving GPS location updates, on the UI thread.
+     * Uses LocationManager (AOSP built-in) with the network and GPS providers.
      * Updates are delivered via onLocationResult JNI callback.
      */
-    public void startLocationUpdates() {
+    private void startLocationUpdates() {
         try {
             locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (locationManager == null) {
@@ -947,8 +1064,12 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 public void onStatusChanged(String provider, int status, Bundle extras) {}
             };
 
-            locationManager.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER, 1000, 0, locationListener);
+            // The network gives a fix indoors and sooner, GPS a finer one.
+            for (String provider : new String[] {LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER}) {
+                if (locationManager.isProviderEnabled(provider)) {
+                    locationManager.requestLocationUpdates(provider, 1000, 0, locationListener);
+                }
+            }
         } catch (SecurityException e) {
             android.util.Log.e("LocationBridge",
                 "startLocationUpdates: permission denied: " + e.getMessage());
@@ -958,10 +1079,8 @@ public class HatterActivity extends Activity implements View.OnClickListener {
         }
     }
 
-    /**
-     * Stop receiving GPS location updates. Called from native code via JNI.
-     */
-    public void stopLocationUpdates() {
+    /** Stop receiving GPS location updates, on the UI thread. */
+    private static void stopLocationUpdates() {
         try {
             if (locationManager != null && locationListener != null) {
                 locationManager.removeUpdates(locationListener);
@@ -1057,6 +1176,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        notificationOpened(intent);
         if (intent.getData() != null && pendingAuthRequestId >= 0) {
             authRedirectReceived = true;
             onAuthSessionResult(pendingAuthRequestId, 0,
@@ -1425,12 +1545,139 @@ public class HatterActivity extends Activity implements View.OnClickListener {
         }
     }
 
+    /** Whether to show over the lock screen and turn the screen on, as for a call. */
+    private static volatile boolean overLockScreen;
+    private static java.lang.ref.WeakReference<HatterActivity> created =
+        new java.lang.ref.WeakReference<>(null);
+
+    /** From any thread. */
+    static void setOverLockScreen(boolean on) {
+        overLockScreen = on;
+        HatterActivity activity = created.get();
+        if (activity != null) {
+            activity.runOnUiThread(activity::applyOverLockScreen);
+        }
+    }
+
+    private void applyOverLockScreen() {
+        boolean on = overLockScreen;
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on);
+            setTurnScreenOn(on);
+        } else {
+            int flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+            if (on) {
+                getWindow().addFlags(flags);
+            } else {
+                getWindow().clearFlags(flags);
+            }
+        }
+    }
+
+    /** Whether the screen stays on while we show, as during a call. */
+    private static volatile boolean keepScreenOn;
+
+    /** From any thread. */
+    static void setKeepScreenOn(boolean on) {
+        keepScreenOn = on;
+        HatterActivity activity = created.get();
+        if (activity != null) {
+            activity.runOnUiThread(activity::applyKeepScreenOn);
+        }
+    }
+
+    private void applyKeepScreenOn() {
+        if (keepScreenOn) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // The system's colours, from Android 12 on.
+        DynamicColors.applyToActivityIfAvailable(this);
         super.onCreate(savedInstanceState);
+        created = new java.lang.ref.WeakReference<>(this);
+        if (savedInstanceState != null) {
+            restorePending(savedInstanceState);
+        }
+        applyOverLockScreen();
+        applyKeepScreenOn();
         onLifecycleCreate();
         // Render UI from Haskell instead of XML layout
         renderUI();
+        @SuppressWarnings("unchecked")
+        Consumer<HatterActivity> open = (Consumer<HatterActivity>) getLastCustomNonConfigurationInstance();
+        if (open != null) {
+            open.accept(this);
+        }
+        // Not again when Android brings back the activity or its task.
+        if (savedInstanceState == null
+                && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            notificationOpened(getIntent());
+        }
+    }
+
+    /**
+     * The dialog or sheet showing, shown again by an activity recreated for
+     * a configuration change: Android drops it without an answer.
+     */
+    private Consumer<HatterActivity> asking;
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public Object onRetainCustomNonConfigurationInstance() {
+        return asking;
+    }
+
+    private static final String PENDING_SIDES = "hatter.pictureSides";
+    private static final String PENDING_LIMIT = "hatter.pictureLimit";
+    private static final String PENDING_SAVING = "hatter.saving";
+    private static final String PENDING_CAPTURING = "hatter.capturing";
+
+    /**
+     * What a picker or camera app was asked for, whose answer may come to an
+     * activity recreated meanwhile.
+     */
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putIntArray(PENDING_SIDES, pictureSides);
+        state.putInt(PENDING_LIMIT, pictureLimit);
+        if (saving != null) {
+            state.putString(PENDING_SAVING, saving.getPath());
+        }
+        if (capturing != null) {
+            state.putString(PENDING_CAPTURING, capturing.getPath());
+        }
+    }
+
+    private void restorePending(Bundle state) {
+        pictureSides = state.getIntArray(PENDING_SIDES);
+        pictureLimit = state.getInt(PENDING_LIMIT);
+        String path = state.getString(PENDING_SAVING);
+        saving = path == null ? null : new java.io.File(path);
+        path = state.getString(PENDING_CAPTURING);
+        capturing = path == null ? null : new java.io.File(path);
+    }
+
+    /** Tell the app which of its notifications opened it, if one did. */
+    private void notificationOpened(Intent intent) {
+        String key = intent.getStringExtra(HatterNotifications.EXTRA_KEY);
+        if (key != null) {
+            // Only once, not again when the activity is recreated.
+            intent.removeExtra(HatterNotifications.EXTRA_KEY);
+            if (intent.getBooleanExtra(HatterNotifications.EXTRA_ANSWER, false)) {
+                intent.removeExtra(HatterNotifications.EXTRA_ANSWER);
+                HatterNotifications.cancel(this, key);
+                HatterNotifications.pressed(key, HatterNotifications.ANSWER);
+            } else {
+                onNotificationOpenedNative(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
     }
 
     @Override
@@ -1459,6 +1706,904 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      */
     public void requestFocusOnView(final View view) {
         view.post(view::requestFocus);
+    }
+
+    // Layout fields, as UIBridge.h numbers them from UI_PROP_WIDTH.
+    private static final int LAYOUT_WIDTH = 0;
+    private static final int LAYOUT_HEIGHT = 1;
+    private static final int LAYOUT_WEIGHT = 2;
+    private static final int LAYOUT_ALIGN_SELF = 3;
+    private static final int LAYOUT_MARGIN = 4;
+    private static final int LAYOUT_FIELDS = 5;
+
+    // Set before a view has a parent, so applied in the kind of layout
+    // parameters its parent takes once it has one. NaN for unset.
+    private final WeakHashMap<View, float[]> layoutFields = new WeakHashMap<>();
+
+    /**
+     * Set one layout field of a view. Called from native code. Widths and
+     * heights are pixels, or MATCH_PARENT (-1).
+     */
+    public void setLayoutField(View view, int field, float value) {
+        float[] fields = layoutFields.get(view);
+        if (fields == null) {
+            fields = new float[LAYOUT_FIELDS];
+            Arrays.fill(fields, Float.NaN);
+            layoutFields.put(view, fields);
+        }
+        fields[field] = value;
+        applyLayout(view);
+    }
+
+    /**
+     * Apply a view's layout fields over its parent's defaults. Called from
+     * native code once the view is added to a parent.
+     */
+    public void applyLayout(View view) {
+        float[] fields = layoutFields.get(view);
+        if (fields == null || !(view.getParent() instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup parent = (ViewGroup) view.getParent();
+        boolean linear = parent instanceof LinearLayout;
+        boolean column = linear
+            && ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL;
+        // The defaults the parent gives a child added without parameters.
+        int width = linear && !column ? ViewGroup.LayoutParams.WRAP_CONTENT
+                                      : ViewGroup.LayoutParams.MATCH_PARENT;
+        int height = linear ? ViewGroup.LayoutParams.WRAP_CONTENT
+                            : ViewGroup.LayoutParams.MATCH_PARENT;
+        int gravity = -1;
+        if (!Float.isNaN(fields[LAYOUT_ALIGN_SELF])) {
+            int align = (int) fields[LAYOUT_ALIGN_SELF];
+            if (align == 3) {
+                // Stretch: fill across the axis, or all of a Stack.
+                if (column || !linear) width = ViewGroup.LayoutParams.MATCH_PARENT;
+                if (!column) height = ViewGroup.LayoutParams.MATCH_PARENT;
+            } else if (column) {
+                width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                gravity = align == 0 ? Gravity.START
+                        : align == 1 ? Gravity.CENTER_HORIZONTAL : Gravity.END;
+            } else if (linear) {
+                gravity = align == 0 ? Gravity.TOP
+                        : align == 1 ? Gravity.CENTER_VERTICAL : Gravity.BOTTOM;
+            } else {
+                width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                gravity = align == 0 ? Gravity.TOP | Gravity.START
+                        : align == 1 ? Gravity.CENTER : Gravity.BOTTOM | Gravity.END;
+            }
+        }
+        if (!Float.isNaN(fields[LAYOUT_WIDTH])) width = (int) fields[LAYOUT_WIDTH];
+        if (!Float.isNaN(fields[LAYOUT_HEIGHT])) height = (int) fields[LAYOUT_HEIGHT];
+        ViewGroup.MarginLayoutParams params;
+        if (linear) {
+            LinearLayout.LayoutParams linearParams = new LinearLayout.LayoutParams(width, height);
+            linearParams.gravity = gravity;
+            if (!Float.isNaN(fields[LAYOUT_WEIGHT])) linearParams.weight = fields[LAYOUT_WEIGHT];
+            params = linearParams;
+        } else if (parent instanceof FrameLayout) {
+            params = new FrameLayout.LayoutParams(width, height, gravity);
+        } else {
+            return;
+        }
+        if (!Float.isNaN(fields[LAYOUT_MARGIN])) {
+            int margin = (int) fields[LAYOUT_MARGIN];
+            params.setMargins(margin, margin, margin, margin);
+        }
+        view.setLayoutParams(params);
+    }
+
+    /**
+     * Round a view's corners, clipping its background and content. Called
+     * from native code.
+     */
+    public void setCornerRadius(View view, final float radius) {
+        view.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, Outline outline) {
+                outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), radius);
+            }
+        });
+        view.setClipToOutline(radius > 0);
+    }
+
+    // Views with corners of their own: radii as GradientDrawable takes them,
+    // two a corner, clockwise from the top left.
+    private final WeakHashMap<View, float[]> corners = new WeakHashMap<>();
+
+    /**
+     * Round one corner of a view's background, 0 the top left and on
+     * clockwise, or with NaN, square it again. Called from native code.
+     */
+    public void setCorner(View view, int corner, float radius) {
+        float[] radii = corners.get(view);
+        if (radii == null) {
+            radii = new float[8];
+            corners.put(view, radii);
+        }
+        radii[2 * corner] = radii[2 * corner + 1] = Float.isNaN(radius) ? 0 : radius;
+        boolean square = true;
+        for (float r : radii) {
+            square &= r == 0;
+        }
+        if (square) {
+            corners.remove(view);
+        }
+        // Buttons keep the shape Material gives them.
+        if (!(view instanceof MaterialButton)) {
+            paint(view, colourOf(view));
+        }
+    }
+
+    /** A view's background colour, in the shape of its corners. Called from native code. */
+    public void setBackgroundColour(View view, int colour) {
+        if (view instanceof MaterialButton) {
+            ownBackgrounds.put(view, colour);
+            dress((MaterialButton) view);
+            return;
+        }
+        paint(view, colour);
+    }
+
+    /** Clear the background colour the app set on a view. Called from native code. */
+    public void clearBackground(View view) {
+        if (view instanceof MaterialButton) {
+            ownBackgrounds.remove(view);
+            dress((MaterialButton) view);
+            return;
+        }
+        view.setBackground(null);
+    }
+
+    private void paint(View view, int colour) {
+        float[] radii = corners.get(view);
+        if (radii == null) {
+            view.setBackgroundColor(colour);
+            return;
+        }
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(colour);
+        shape.setCornerRadii(radii);
+        view.setBackground(shape);
+    }
+
+    // UI_EMPHASIS_* in UIBridge.h.
+    private static final int EMPHASIS_PRIMARY = 0;
+    private static final int EMPHASIS_SECONDARY = 1;
+
+    // Emphasis of each button, and the colours the app set on buttons, which
+    // override the emphasis.
+    private final WeakHashMap<View, Integer> emphases = new WeakHashMap<>();
+    private final WeakHashMap<View, Integer> ownBackgrounds = new WeakHashMap<>();
+    private final WeakHashMap<View, Integer> ownLabels = new WeakHashMap<>();
+
+    /** Set the colour of a text. Called from native code. */
+    public void setTextColour(TextView view, int colour) {
+        if (view instanceof MaterialButton) {
+            ownLabels.put(view, colour);
+            dress((MaterialButton) view);
+            return;
+        }
+        view.setTextColor(colour);
+    }
+
+    /** Set a button's emphasis, one of UI_EMPHASIS_*. Called from native code. */
+    public void setEmphasis(MaterialButton button, int emphasis) {
+        emphases.put(button, emphasis);
+        dress(button);
+    }
+
+    /**
+     * Colour a button for its emphasis as a filled, tonal or text button of
+     * Material, unless the app set colours itself.
+     */
+    private void dress(MaterialButton button) {
+        Integer emphasis = emphases.get(button);
+        int background;
+        int label;
+        if (emphasis == null || emphasis == EMPHASIS_PRIMARY) {
+            background = themeColour(com.google.android.material.R.attr.colorPrimary);
+            label = themeColour(com.google.android.material.R.attr.colorOnPrimary);
+        } else if (emphasis == EMPHASIS_SECONDARY) {
+            background = themeColour(com.google.android.material.R.attr.colorSecondaryContainer);
+            label = themeColour(com.google.android.material.R.attr.colorOnSecondaryContainer);
+        } else {
+            background = Color.TRANSPARENT;
+            label = themeColour(com.google.android.material.R.attr.colorPrimary);
+        }
+        background = ownBackgrounds.getOrDefault(button, background);
+        label = ownLabels.getOrDefault(button, label);
+        // A button keeps the platform's background, with its insets and its
+        // pressed look, and only takes the colour.
+        button.setBackgroundTintList(ColorStateList.valueOf(background));
+        button.setTextColor(label);
+        button.setRippleColor(ColorStateList.valueOf(
+            MaterialColors.compositeARGBWithAlpha(label, PRESSED_ALPHA)));
+    }
+
+    // Badges stop counting at 999, like Material.
+    private static final int BADGE_MAX = 999;
+
+    /**
+     * Draw a text as Material's badge: a pill at least as wide as it is
+     * tall. Called from native code.
+     */
+    public void makeBadge(TextView badge) {
+        badge.setTextAppearance(resolve(com.google.android.material.R.attr.textAppearanceLabelSmall));
+        badge.setGravity(Gravity.CENTER);
+        badge.setMinHeight(dp(16));
+        badge.setMinWidth(dp(16));
+        setBadgeQuiet(badge, false);
+    }
+
+    /** Show a count in a badge. Called from native code. */
+    public void setBadgeCount(TextView badge, int count) {
+        NumberFormat digits = NumberFormat.getIntegerInstance();
+        String text = count > BADGE_MAX ? digits.format(BADGE_MAX) + "+" : digits.format(count);
+        badge.setText(text);
+        // Material draws a single character in a circle, and pads longer text.
+        int padding = text.length() > 1 ? dp(4) : 0;
+        badge.setPadding(padding, 0, padding, 0);
+    }
+
+    /**
+     * Colour a badge in the primary colour, or in the outline colour when
+     * quiet. Called from native code.
+     */
+    public void setBadgeQuiet(TextView badge, boolean quiet) {
+        GradientDrawable pill = new GradientDrawable();
+        // A radius over half the height rounds the ends fully.
+        pill.setCornerRadius(dp(100));
+        pill.setColor(themeColour(quiet
+            ? com.google.android.material.R.attr.colorOutline
+            : com.google.android.material.R.attr.colorPrimary));
+        badge.setBackground(pill);
+        badge.setTextColor(themeColour(quiet
+            ? com.google.android.material.R.attr.colorSurface
+            : com.google.android.material.R.attr.colorOnPrimary));
+    }
+
+    // Opacity of the label colour on a pressed button (Material's state layer).
+    private static final int PRESSED_ALPHA = 26;
+
+    private int themeColour(int attribute) {
+        return MaterialColors.getColor(this, attribute, getClass().getName());
+    }
+
+    private static int colourOf(View view) {
+        Drawable background = view.getBackground();
+        if (background instanceof ColorDrawable) {
+            return ((ColorDrawable) background).getColor();
+        }
+        if (background instanceof GradientDrawable) {
+            ColorStateList colours = ((GradientDrawable) background).getColor();
+            if (colours != null) {
+                return colours.getDefaultColor();
+            }
+        }
+        return Color.TRANSPARENT;
+    }
+
+    // While the app sets a switch, which isn't the user flipping it.
+    private boolean settingSwitch;
+
+    /** Shows a switch on or off, as the app says. Called from native code. */
+    public void setSwitch(CompoundButton view, boolean on) {
+        settingSwitch = true;
+        view.setChecked(on);
+        settingSwitch = false;
+    }
+
+    /** Tells the app when the user flips a switch, by a tap or a drag. Called from native code. */
+    public void watchSwitch(CompoundButton view) {
+        view.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton button, boolean on) {
+                if (!settingSwitch) {
+                    onButtonClick(button);
+                }
+            }
+        });
+    }
+
+    /** Padding at a view's top and bottom, keeping its sides'. Called from native code. */
+    public void setPaddingY(View view, int padding) {
+        view.setPadding(view.getPaddingLeft(), padding, view.getPaddingRight(), padding);
+    }
+
+    /** A text's font: 1 bold, 2 monospace, 4 italic. Called from native code. */
+    public void setFontStyle(TextView view, int style) {
+        view.setTypeface(android.graphics.Typeface.create(
+            (style & 2) != 0 ? android.graphics.Typeface.MONOSPACE : android.graphics.Typeface.DEFAULT,
+            ((style & 1) != 0 ? android.graphics.Typeface.BOLD : 0)
+                | ((style & 4) != 0 ? android.graphics.Typeface.ITALIC : 0)));
+    }
+
+    /**
+     * Show at most this many lines of a view's text, ending in an ellipsis
+     * where it is cut, unless it is being edited. Called from native code.
+     */
+    public void setMaxLines(TextView view, int lines) {
+        view.setMaxLines(lines);
+        if (!(view instanceof EditText)) {
+            view.setEllipsize(TextUtils.TruncateAt.END);
+        }
+    }
+
+    /**
+     * Show the theme's touch ripple on a tappable view that isn't a button.
+     * Called from native code.
+     */
+    public void setTapFeedback(View view) {
+        TypedArray attributes = obtainStyledAttributes(
+            new int[] {android.R.attr.selectableItemBackground});
+        view.setForeground(attributes.getDrawable(0));
+        attributes.recycle();
+    }
+
+    private final WeakHashMap<View, Boolean> keptAtEnd = new WeakHashMap<>();
+
+    /**
+     * Keep a scroll view at its end, as chats are: its content sits at the
+     * bottom while it doesn't fill it, and follows the end as it grows or
+     * the view shrinks, unless scrolled away from it. Called from native code.
+     */
+    public void keepAtEnd(final View view) {
+        if (view instanceof ListView) {
+            ListView list = (ListView) view;
+            list.setStackFromBottom(true);
+            list.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_NORMAL);
+            return;
+        }
+        final ScrollView scroll = (ScrollView) view;
+        if (keptAtEnd.put(scroll, Boolean.TRUE) != null) {
+            return;
+        }
+        scroll.setFillViewport(true);
+        final View content = scroll.getChildAt(0);
+        if (content instanceof LinearLayout) {
+            ((LinearLayout) content).setGravity(Gravity.BOTTOM);
+        }
+        final boolean[] atEnd = {true};
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) ->
+            atEnd[0] = !scroll.canScrollVertically(1));
+        View.OnLayoutChangeListener follow = (v, left, top, right, bottom,
+                                              oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (atEnd[0]) {
+                scroll.post(() -> scroll.scrollTo(0, content.getHeight()));
+            }
+        };
+        content.addOnLayoutChangeListener(follow);
+        scroll.addOnLayoutChangeListener(follow);
+    }
+
+    // Row types for lazy lists. A row is only reused for an item of the same
+    // type, so binding it mostly changes texts and doesn't make new views.
+    // More shapes than this share types.
+    private static final int LAZY_ROW_TYPES = 16;
+
+    /** A lazy column's adapter: its rows come from native code, by the list's node ID. */
+    private final class LazyAdapter extends BaseAdapter {
+        private final int listId;
+        private int count;
+        // The node ID of each row view the list was given, and its item's key.
+        private final WeakHashMap<View, Integer> rowIds = new WeakHashMap<>();
+        private final WeakHashMap<View, Long> rowKeys = new WeakHashMap<>();
+
+        LazyAdapter(int listId) {
+            this.listId = listId;
+        }
+
+        @Override public int getCount() { return count; }
+        @Override public Object getItem(int position) { return null; }
+        @Override public boolean hasStableIds() { return true; }
+        @Override public long getItemId(int position) { return lazyItemKeyNative(listId, position); }
+        @Override public int getViewTypeCount() { return LAZY_ROW_TYPES; }
+        @Override public int getItemViewType(int position) {
+            return (int) Math.floorMod(lazyItemShapeNative(listId, position), (long) LAZY_ROW_TYPES);
+        }
+
+        // The number of items and the keys of the first ones, as last seen.
+        private int leadingCount;
+        private long[] leading = new long[0];
+
+        /**
+         * Whether the number of items or the keys of the first ones, up to
+         * this many, changed since last asked.
+         */
+        boolean leadingChanged(int upTo) {
+            long[] now = new long[Math.min(upTo, count)];
+            boolean changed = count != leadingCount;
+            for (int position = 0; position < now.length; position++) {
+                now[position] = getItemId(position);
+                changed |= position < leading.length && now[position] != leading[position];
+            }
+            leadingCount = count;
+            leading = now;
+            return changed;
+        }
+
+        /** Where the item with this key is now, trying a guess first, or -1. */
+        int positionOf(long key, int guess) {
+            if (guess >= 0 && guess < count && getItemId(guess) == key) {
+                return guess;
+            }
+            for (int position = 0; position < count; position++) {
+                if (getItemId(position) == key) {
+                    return position;
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Integer given = convertView == null ? null : rowIds.get(convertView);
+            int rowId = onLazyBindNative(listId, given == null ? 0 : given, position);
+            View row = rowId == 0 ? null : nodeViewNative(rowId);
+            if (row == null) {
+                return new View(HatterActivity.this);
+            }
+            rowIds.put(row, rowId);
+            rowKeys.put(row, getItemId(position));
+            return row;
+        }
+    }
+
+    private final WeakHashMap<ListView, LazyAdapter> lazyAdapters = new WeakHashMap<>();
+
+    /** Make a list lazy, its rows asked for by its node ID. Called from native code. */
+    public void initLazyList(ListView list, int listId) {
+        LazyAdapter adapter = new LazyAdapter(listId);
+        lazyAdapters.put(list, adapter);
+        list.setDivider(null);
+        list.setSelector(android.R.color.transparent);
+        list.setAdapter(adapter);
+    }
+
+    /** Give a lazy list its number of items, and have it show them again. Called from native code. */
+    public void setLazyCount(ListView list, int count) {
+        LazyAdapter adapter = lazyAdapters.get(list);
+        if (adapter == null) {
+            return;
+        }
+        // The list keeps its first position, not its item, so keep the item
+        // shown last where it is when items before it come or go. Not the
+        // first: that can belong with the items put before it, as a heading
+        // does. At the end, the list follows the end itself.
+        View last = list.getChildAt(list.getChildCount() - 1);
+        Long key = last == null || atEnd(list) ? null : adapter.rowKeys.get(last);
+        int was = list.getLastVisiblePosition();
+        int added = count - adapter.count;
+        adapter.count = count;
+        adapter.notifyDataSetChanged();
+        boolean[] changed = changedItems.get(list);
+        if (changed != null && adapter.leadingChanged(2 * list.getChildCount())) {
+            changed[0] = true;
+        }
+        if (key == null) {
+            return;
+        }
+        int now = adapter.positionOf(key, was + added);
+        if (now >= 0 && now != was) {
+            list.setSelectionFromTop(now, last.getTop() - list.getPaddingTop());
+        }
+    }
+
+    // Above the ids Hatter's other requests count up from 0.
+    private static final int PICK_FILE_REQUEST = 0x7e00;
+
+    /** Start another app for a result, or tell the user that none can. */
+    private boolean startForResult(Intent intent, int requestCode, String none) {
+        try {
+            startActivityForResult(intent, requestCode);
+            return true;
+        } catch (android.content.ActivityNotFoundException e) {
+            tell(this, none);
+            return false;
+        }
+    }
+
+    /** Let the user pick a file of a MIME type. Called from native code. */
+    public void pickFile(String mimeType) {
+        startForResult(HatterFiles.pickIntent(mimeType), PICK_FILE_REQUEST, "No app picks files");
+    }
+
+    /** As pickFile, for several. Called from native code. */
+    public void pickFiles(String mimeType) {
+        startForResult(
+            HatterFiles.pickIntent(mimeType).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
+            PICK_FILE_REQUEST, "No app picks files");
+    }
+
+    private static final int PICTURE_REQUEST = 0x7e02;
+    private int[] pictureSides;
+    private int pictureLimit;
+    private native void onPicturePickedNative(byte[] png);
+
+    /** Let the user pick a picture, as a square PNG. Called from native code. */
+    public void pickPicture(int[] sides, int limit) {
+        pictureSides = sides;
+        pictureLimit = limit;
+        startForResult(HatterFiles.pickIntent("image/*"), PICTURE_REQUEST, "No app picks pictures");
+    }
+
+    private static final int SAVE_REQUEST = 0x7e03;
+    /** The file being saved where the user chooses. */
+    private java.io.File saving;
+
+    /** Let the user save a file, which is deleted afterwards. Called from native code, with UTF-8. */
+    public void saveFile(byte[] path, byte[] name, String mimeType) {
+        saving = new java.io.File(new String(path, java.nio.charset.StandardCharsets.UTF_8));
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mimeType)
+            .putExtra(Intent.EXTRA_TITLE, new String(name, java.nio.charset.StandardCharsets.UTF_8));
+        if (!startForResult(intent, SAVE_REQUEST, "No app saves files")) {
+            saving.delete();
+            saving = null;
+        }
+    }
+
+    private static final int CAPTURE_REQUEST = 0x7e01;
+    /** Where the camera app writes the picture being taken. */
+    private java.io.File capturing;
+
+    /** Take a picture with the camera app. Called from native code. */
+    public void capturePicture() {
+        java.io.File dir = HatterFileProvider.captureDir(this);
+        dir.mkdirs();
+        capturing = new java.io.File(dir, "IMG_" + System.currentTimeMillis() + ".jpg");
+        Uri uri = new Uri.Builder()
+            .scheme(android.content.ContentResolver.SCHEME_CONTENT)
+            .authority(HatterFiles.authority(this))
+            .path(capturing.getAbsolutePath())
+            .build();
+        Intent intent = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+            .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startForResult(intent, CAPTURE_REQUEST, "No camera app");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SAVE_REQUEST) {
+            final java.io.File file = saving;
+            saving = null;
+            if (file == null) {
+                return;
+            }
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                file.delete();
+                return;
+            }
+            final Uri uri = data.getData();
+            new Thread(() -> {
+                boolean saved = false;
+                try (java.io.InputStream in = new java.io.FileInputStream(file);
+                     java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out != null) {
+                        byte[] buffer = new byte[64 * 1024];
+                        for (int n; (n = in.read(buffer)) > 0;) {
+                            out.write(buffer, 0, n);
+                        }
+                        saved = true;
+                    }
+                } catch (java.io.IOException | SecurityException e) {
+                    android.util.Log.e("HatterFiles", "Not saved", e);
+                }
+                file.delete();
+                final boolean done = saved;
+                runOnUiThread(() -> tell(this, done ? "Saved" : "Couldn't save"));
+            }).start();
+            return;
+        }
+        if (requestCode == PICTURE_REQUEST) {
+            final int[] sides = pictureSides;
+            final int limit = pictureLimit;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || sides == null) {
+                return;
+            }
+            final Uri uri = data.getData();
+            new Thread(() -> {
+                byte[] png = HatterFiles.squarePng(this, uri, sides, limit);
+                if (png != null) {
+                    runOnUiThread(() -> onPicturePickedNative(png));
+                }
+            }).start();
+            return;
+        }
+        if (requestCode == CAPTURE_REQUEST) {
+            java.io.File taken = capturing;
+            capturing = null;
+            if (taken == null) {
+                return;
+            }
+            if (resultCode == RESULT_OK && taken.length() > 0) {
+                onFilePickedNative(
+                    taken.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    taken.getName().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    taken.length());
+            } else {
+                taken.delete();
+            }
+            return;
+        }
+        if (requestCode != PICK_FILE_REQUEST || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        final java.util.List<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                uris.add(data.getClipData().getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        new Thread(() -> {
+            for (Uri uri : uris) {
+                try {
+                    final HatterFiles.Picked picked = HatterFiles.copyPicked(this, uri);
+                    runOnUiThread(() -> onFilePickedNative(
+                        picked.file.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        picked.name.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        picked.file.length()));
+                } catch (java.io.IOException | SecurityException e) {
+                    android.util.Log.e("HatterFiles", "Picked file not copied", e);
+                }
+            }
+        }).start();
+    }
+
+    /** Show one of the app's files in another app. Called from native code, with UTF-8. */
+    public void openFile(byte[] path) {
+        HatterFiles.open(this, new String(path, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** Open a web or mail address in another app. Called from native code, with UTF-8. */
+    public void openUri(byte[] uri) {
+        Intent intent = new Intent(Intent.ACTION_VIEW,
+            android.net.Uri.parse(new String(uri, java.nio.charset.StandardCharsets.UTF_8)));
+        try {
+            startActivity(intent);
+        } catch (android.content.ActivityNotFoundException e) {
+            tell(this, "No app opens this link");
+        }
+    }
+
+    /** A picture's width and height as it shows, or null. Called from native code, with UTF-8. */
+    public int[] imageSize(byte[] path) {
+        return HatterFiles.size(new String(path, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** A picture from bytes, at the size the screen needs. Called from native code. */
+    public android.graphics.Bitmap decodeImageData(byte[] data) {
+        return HatterFiles.decodeBytes(this, data);
+    }
+
+    /** A picture from a file, at the size the screen needs. Called from native code, with UTF-8. */
+    public android.graphics.Bitmap decodeImageFile(byte[] path) {
+        return HatterFiles.decode(this, new String(path, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /** Put text on the clipboard, and say so. Called from native code. */
+    public void copyText(String text) {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        clipboard.setPrimaryClip(ClipData.newPlainText(text, text));
+        // Android 13 on says so itself.
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            runOnUiThread(() -> tell(this, "Copied"));
+        }
+    }
+
+    // Hatter.Action.ListPosition's numbers.
+    private static final int LIST_START = 0;
+    private static final int LIST_MIDDLE = 1;
+    private static final int LIST_END = 2;
+    private static final int LIST_BOTH = 3;
+
+    private native void onScrolled(int callbackId, int position);
+
+    // Lists watched for where they are, and whether their first items
+    // changed since they were last laid out.
+    private final WeakHashMap<AbsListView, boolean[]> changedItems = new WeakHashMap<>();
+
+    /** Whether a list shows its end. */
+    private static boolean atEnd(AbsListView list) {
+        View last = list.getChildAt(list.getChildCount() - 1);
+        return list.getCount() == 0 || (list.getLastVisiblePosition() >= list.getCount() - 1
+            && (last == null || last.getBottom() <= list.getHeight() - list.getPaddingBottom()));
+    }
+
+    /**
+     * Tell a callback when a list is near its start (within a screen, so
+     * what comes before can be there before it is), at its end, both or
+     * neither, and again when its items change while it is near its start.
+     * Called from native code.
+     */
+    public void setScrollWatch(View view, int callbackId) {
+        if (!(view instanceof AbsListView)) {
+            return;
+        }
+        final int[] was = {LIST_END};
+        changedItems.put((AbsListView) view, new boolean[1]);
+        ((AbsListView) view).setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView list, int state) {
+                // The user takes over from a scroll to the end.
+                if (state == SCROLL_STATE_TOUCH_SCROLL) {
+                    list.removeCallbacks(toEnd.remove(list));
+                }
+            }
+
+            @Override
+            public void onScroll(AbsListView list, int first, int visible, int total) {
+                boolean nearStart = first < visible;
+                int position = atEnd(list) ? (nearStart ? LIST_BOTH : LIST_END) : nearStart ? LIST_START : LIST_MIDDLE;
+                // Near the start again after its items change, as what came
+                // in may not have taken it away from there.
+                boolean[] changed = changedItems.get(list);
+                boolean again = changed != null && changed[0] && nearStart;
+                if (changed != null) {
+                    changed[0] = false;
+                }
+                if (position != was[0] || again) {
+                    was[0] = position;
+                    // Later, as a list scrolls while it is laid out, which
+                    // can be while native code renders.
+                    list.post(() -> onScrolled(callbackId, position));
+                }
+            }
+        });
+    }
+
+    // Lists being taken to their end, by what does each step.
+    private final WeakHashMap<AbsListView, Runnable> toEnd = new WeakHashMap<>();
+
+    // At most this many frames to the end, in case something lays the list
+    // out every frame.
+    private static final int TO_END_FRAMES = 300;
+
+    /** Takes a list a step nearer its end each frame, for 'scrollToEnd'. */
+    private final class ToEnd implements Runnable {
+        // Weakly, as the list keys this in 'toEnd'.
+        private final java.lang.ref.WeakReference<AbsListView> held;
+        // Where the list was, to stop if it can't go further.
+        private int first = -1;
+        private int top;
+        private int frames;
+
+        ToEnd(AbsListView list) {
+            held = new java.lang.ref.WeakReference<>(list);
+        }
+
+        @Override
+        public void run() {
+            AbsListView list = held.get();
+            if (list == null || !list.isAttachedToWindow() || ++frames > TO_END_FRAMES) {
+                return;
+            }
+            // What came in shows after the layout, so where the list is now
+            // says nothing yet.
+            if (list.isLayoutRequested()) {
+                list.postOnAnimation(this);
+                return;
+            }
+            View firstChild = list.getChildAt(0);
+            int nowTop = firstChild == null ? 0 : firstChild.getTop();
+            if (atEnd(list) || (list.getFirstVisiblePosition() == first && nowTop == top)) {
+                toEnd.remove(list);
+                return;
+            }
+            first = list.getFirstVisiblePosition();
+            top = nowTop;
+            int stride = Math.max(1, list.getHeight() / 3);
+            View last = list.getChildAt(list.getChildCount() - 1);
+            int below = last == null ? stride : last.getBottom() - (list.getHeight() - list.getPaddingBottom());
+            boolean lastShown = list.getLastVisiblePosition() >= list.getCount() - 1;
+            list.scrollListBy(lastShown ? Math.max(1, Math.min(stride, below)) : stride);
+            list.postOnAnimation(this);
+        }
+    }
+
+    /**
+     * Scroll a list to its end, the end of its last item too, also as items
+     * come in on the way. From afar it jumps to a screen before the end
+     * first. Called from native code.
+     */
+    public void scrollToEnd(View view) {
+        if (!(view instanceof AbsListView)) {
+            return;
+        }
+        final AbsListView list = (AbsListView) view;
+        list.removeCallbacks(toEnd.remove(list));
+        int screen = Math.max(1, list.getChildCount());
+        if (list.getCount() - 1 - list.getLastVisiblePosition() > 2 * screen) {
+            list.setSelection(list.getCount() - screen);
+        }
+        Runnable step = new ToEnd(list);
+        toEnd.put(list, step);
+        list.postOnAnimation(step);
+    }
+
+    /** Fire a callback when the view is held. Called from native code. */
+    public void setLongPress(View view, int callbackId) {
+        view.setOnLongClickListener(v -> {
+            onLongPress(callbackId);
+            return true;
+        });
+    }
+
+    /** Whether the user wants times on a 24-hour clock. Called from native code. */
+    public boolean is24HourClock() {
+        return android.text.format.DateFormat.is24HourFormat(this);
+    }
+
+    /** Whether the theme shows dark colours. Called from native code. */
+    public boolean isNightMode() {
+        return (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    // Theme attributes for each UI_COLOR_* colour, in order.
+    private static final int[] COLOUR_ROLES = {
+        com.google.android.material.R.attr.colorPrimary,
+        com.google.android.material.R.attr.colorOnPrimary,
+        com.google.android.material.R.attr.colorPrimaryContainer,
+        com.google.android.material.R.attr.colorOnPrimaryContainer,
+        com.google.android.material.R.attr.colorSurface,
+        com.google.android.material.R.attr.colorSurfaceContainer,
+        com.google.android.material.R.attr.colorOnSurface,
+        com.google.android.material.R.attr.colorOnSurfaceVariant,
+        com.google.android.material.R.attr.colorOutlineVariant,
+        com.google.android.material.R.attr.colorError,
+    };
+
+    // Text appearances for each UI_FONT_* size, in order.
+    private static final int[] TEXT_ROLES = {
+        com.google.android.material.R.attr.textAppearanceTitleLarge,
+        com.google.android.material.R.attr.textAppearanceTitleMedium,
+        com.google.android.material.R.attr.textAppearanceBodyLarge,
+        com.google.android.material.R.attr.textAppearanceBodyMedium,
+        com.google.android.material.R.attr.textAppearanceLabelLarge,
+        com.google.android.material.R.attr.textAppearanceBodySmall,
+    };
+
+    /** Get the colours of the theme as ARGB. Called from native code. */
+    public int[] systemColors() {
+        int[] colours = new int[COLOUR_ROLES.length];
+        for (int i = 0; i < colours.length; i++) {
+            colours[i] = themeColour(COLOUR_ROLES[i]);
+        }
+        return colours;
+    }
+
+    /**
+     * Get the text sizes of the theme in sp, which the font scale applies
+     * to later. Called from native code.
+     */
+    public float[] systemFontSizes() {
+        float[] sizes = new float[TEXT_ROLES.length];
+        TypedValue size = new TypedValue();
+        for (int i = 0; i < sizes.length; i++) {
+            TypedArray appearance = obtainStyledAttributes(
+                resolve(TEXT_ROLES[i]), new int[] {android.R.attr.textSize});
+            appearance.getValue(0, size);
+            appearance.recycle();
+            sizes[i] = TypedValue.complexToFloat(size.data);
+        }
+        return sizes;
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        // The app goes back a screen itself, or leaves it to the platform.
+        if (!onBackPressedNative()) {
+            super.onBackPressed();
+        }
     }
 
     /**
@@ -1522,6 +2667,8 @@ public class HatterActivity extends Activity implements View.OnClickListener {
 
     @Override
     protected void onDestroy() {
+        // A recreated activity runs its own animation loop.
+        stopAnimationLoop();
         super.onDestroy();
         onLifecycleDestroy();
     }
@@ -1567,16 +2714,27 @@ public class HatterActivity extends Activity implements View.OnClickListener {
         }
     }
 
+    // A render posted and not started yet, which also answers requests
+    // that come meanwhile.
+    private static final java.util.concurrent.atomic.AtomicBoolean redrawPosted =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     /**
      * Request a UI re-render from any thread. Posts renderUI() to the
-     * main/UI thread so that JNI env and UI operations are safe.
+     * main/UI thread so that JNI env and UI operations are safe, for the
+     * activity alive when it runs: one recreated meanwhile is the one shown.
+     * Once however often it's asked before the render starts.
      * Called from native code via JNI (redraw_bridge_android.c).
      */
-    public void requestRedraw() {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                renderUI();
+    public static void requestRedraw() {
+        if (!redrawPosted.compareAndSet(false, true)) {
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            redrawPosted.set(false);
+            HatterActivity activity = created.get();
+            if (activity != null && !activity.isDestroyed()) {
+                activity.renderUI();
             }
         });
     }

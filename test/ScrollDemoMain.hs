@@ -9,7 +9,7 @@ import Data.Text qualified as Text
 import Foreign.Ptr (Ptr)
 import Hatter (startMobileApp, platformLog, loggingMobileContext, MobileApp(..), newActionState, runActionM, createAction, Action)
 import Hatter.AppContext (AppContext)
-import Hatter.Widget (ButtonConfig(..), LayoutSettings(..), TextConfig(..), Widget(..), column, item)
+import Hatter.Widget (LayoutSettings(..), TextConfig(..), Widget(..), column, item, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -29,7 +29,6 @@ scrollDemoView onReachedBottom = pure $ Column (LayoutSettings
   [ item (column
     ( map (\itemNumber -> Text TextConfig
         { tcLabel = "Item " <> Text.pack (show (itemNumber :: Int)), tcFontConfig = Nothing, tcTextColor = Nothing }) [1..20]
-    ++ [Button ButtonConfig
-        { bcLabel = "Reached Bottom", bcAction = onReachedBottom, bcFontConfig = Nothing, bcTextColor = Nothing }]
+    ++ [button "Reached Bottom" onReachedBottom]
     ))
   ] True)

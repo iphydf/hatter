@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android image test: install image APK, assert all 3 ImageSource paths are exercised.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, IMAGE_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

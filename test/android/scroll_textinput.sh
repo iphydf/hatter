@@ -8,7 +8,7 @@
 #   - WindowManager errors (DeadObjectException, EXITING)
 #   - App crashes / ANR
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, SCROLL_TEXTINPUT_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

@@ -2,7 +2,7 @@
 # Android animation test: install animation APK, launch app,
 # verify the animation bridge fires callbacks and padding changes.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, ANIMATION_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

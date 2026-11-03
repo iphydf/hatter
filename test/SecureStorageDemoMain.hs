@@ -20,7 +20,7 @@ import Hatter
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
 import Hatter.SecureStorage (SecureStorageState(..), secureStorageWrite, secureStorageRead)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -50,8 +50,6 @@ main = do
 secureStorageDemoView :: Action -> Action -> IO Widget
 secureStorageDemoView onStoreToken onReadToken = pure $ column
   [ Text TextConfig { tcLabel = "SecureStorage Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel = "Store Token", bcAction = onStoreToken, bcFontConfig = Nothing, bcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel = "Read Token", bcAction = onReadToken, bcFontConfig = Nothing, bcTextColor = Nothing }
+  , button "Store Token" onStoreToken
+  , button "Read Token" onReadToken
   ]

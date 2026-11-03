@@ -18,23 +18,31 @@ import Test.Tasty.HUnit
 
 import Data.ByteString qualified as BS
 import Data.IORef (newIORef, readIORef, modifyIORef')
+import Data.List (isInfixOf)
 import Hatter
   ( MobileApp(..)
   , UserState(..)
   , Action(..)
   , OnChange(..)
+  , OnScroll(..)
+  , ListPosition(..)
   , createAction
   , createOnChange
+  , createOnScroll
   )
 import Hatter.Widget
   ( ButtonConfig(..)
+  , Emphasis(..)
+  , BadgeConfig(..)
+  , badge
   , Color(..)
   , coloredText
   , FontConfig(..)
+  , FontWeight(..)
+  , fontOfSize
   , ImageConfig(..)
   , ImageSource(..)
   , InputType(..)
-  , LayoutItem(..)
   , LayoutSettings(..)
   , MapViewConfig(..)
   , ResourceName(..)
@@ -48,13 +56,15 @@ import Hatter.Widget
   , colorFromText
   , colorToHex
   , column
+  , switch
   , defaultStyle
   , item
   , row
   , scrollColumn
   , scrollRow
+  , button
   )
-import Hatter.Render (RenderState(..), RenderedNode(..), renderWidget, dispatchEvent, dispatchTextEvent)
+import Hatter.Render (RenderState(..), renderWidget, renderedNodeId, dispatchEvent, dispatchTextEvent, dispatchScrollEvent)
 import Hatter.Permission (newPermissionState)
 import Hatter.PlatformSignIn (newPlatformSignInState)
 import Hatter.SecureStorage (newSecureStorageState)
@@ -67,7 +77,8 @@ import Hatter.BottomSheet (newBottomSheetState)
 import Hatter.Http (newHttpState)
 import Hatter.Animation (newAnimationState)
 import Hatter.NetworkStatus (newNetworkStatusState)
-import Test.Helpers (withActions, testApp)
+import Hatter.SystemStyle (SystemColors(..), SystemFonts(..), SystemStyle(..), baselineStyle, systemStyle)
+import Test.Helpers (captureStderr, withActions, testApp)
 
 uiTests :: TestTree
 uiTests = testGroup "UI"
@@ -75,8 +86,7 @@ uiTests = testGroup "UI"
       ref <- newIORef (0 :: Int)
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
-      let widget = Button ButtonConfig
-            { bcLabel = "click me", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+      let widget = button "click me" clickHandle
       renderWidget rs widget
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
@@ -90,10 +100,8 @@ uiTests = testGroup "UI"
         hB <- createAction (modifyIORef' refB (const True))
         pure (hA, hB)
       let widget = row
-            [ Button ButtonConfig
-                { bcLabel = "A", bcAction = handleA, bcFontConfig = Nothing, bcTextColor = Nothing }
-            , Button ButtonConfig
-                { bcLabel = "B", bcAction = handleB, bcFontConfig = Nothing, bcTextColor = Nothing }
+            [ button "A" handleA
+            , button "B" handleB
             ]
       renderWidget rs widget
       -- Only fire A
@@ -112,11 +120,9 @@ uiTests = testGroup "UI"
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
       -- First render
-      renderWidget rs (Button ButtonConfig
-        { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
+      renderWidget rs (button "old" clickHandle)
       -- Second render (same handle)
-      renderWidget rs (Button ButtonConfig
-        { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
+      renderWidget rs (button "new" clickHandle)
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
@@ -136,12 +142,10 @@ uiTests = testGroup "UI"
       let widget = column
             [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
             , row
-              [ Button ButtonConfig
-                  { bcLabel = "a", bcAction = handleA, bcFontConfig = Nothing, bcTextColor = Nothing }
+              [ button "a" handleA
               , column
                 [ Text TextConfig { tcLabel = "nested", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Button ButtonConfig
-                    { bcLabel = "b", bcAction = handleB, bcFontConfig = Nothing, bcTextColor = Nothing }
+                , button "b" handleB
                 ]
               ]
             , Text TextConfig { tcLabel = "footer", tcFontConfig = Nothing, tcTextColor = Nothing }
@@ -181,17 +185,8 @@ uiTests = testGroup "UI"
       widget <- maView app dummyUserState
       -- testApp returns a Text widget
       case widget of
-        Text _          -> pure ()
-        Column _        -> assertFailure "expected Text, got Column"
-        Button _        -> assertFailure "expected Text, got Button"
-        TextInput _     -> assertFailure "expected Text, got TextInput"
-        Image _         -> assertFailure "expected Text, got Image"
-        WebView _       -> assertFailure "expected Text, got WebView"
-        MapView _       -> assertFailure "expected Text, got MapView"
-        Row _           -> assertFailure "expected Text, got Row"
-        Stack _         -> assertFailure "expected Text, got Stack"
-        Styled _ _      -> assertFailure "expected Text, got Styled"
-        Animated _ _    -> assertFailure "expected Text, got Animated"
+        Text _ -> pure ()
+        other  -> assertFailure ("expected Text, got " ++ show other)
   ]
 
 -- | Tests for scrollable Column (formerly ScrollView).
@@ -207,13 +202,21 @@ scrollViewTests = testGroup "ScrollView"
         , item (Text TextConfig { tcLabel = "item 2", tcFontConfig = Nothing, tcTextColor = Nothing })
         ] True))
 
+  , testCase "a switch fires its action as it's flipped" $ do
+      ref <- newIORef False
+      (flipHandle, rs) <- withActions $
+        createAction (modifyIORef' ref not)
+      renderWidget rs $ column [switch False flipHandle]
+      dispatchEvent rs (actionId flipHandle)
+      flipped <- readIORef ref
+      flipped @?= True
+
   , testCase "button inside scrollable Column fires its callback" $ do
       ref <- newIORef (0 :: Int)
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
       renderWidget rs $ Column (LayoutSettings
-        [ item (Button ButtonConfig
-            { bcLabel = "press me", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }) ]
+        [ item (button "press me" clickHandle) ]
         True)
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
@@ -226,8 +229,7 @@ scrollViewTests = testGroup "ScrollView"
       renderWidget rs $ Column (LayoutSettings
         [ item (column
           [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-          , Button ButtonConfig
-              { bcLabel = "action", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+          , button "action" clickHandle
           ])
         ] True)
       dispatchEvent rs (actionId clickHandle)
@@ -238,10 +240,8 @@ scrollViewTests = testGroup "ScrollView"
       ref <- newIORef (0 :: Int)
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Column (LayoutSettings [item (Button ButtonConfig
-        { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })] True)
-      renderWidget rs $ Column (LayoutSettings [item (Button ButtonConfig
-        { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })] True)
+      renderWidget rs $ Column (LayoutSettings [item (button "old" clickHandle)] True)
+      renderWidget rs $ Column (LayoutSettings [item (button "new" clickHandle)] True)
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
@@ -251,21 +251,11 @@ scrollViewTests = testGroup "ScrollView"
       let nonScrollable = column [Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }]
       renderWidget rs nonScrollable
       tree1 <- readIORef (rsRenderedTree rs)
-      let nodeId1 = case tree1 of
-            Just (RenderedContainer _ nid _) -> nid
-            Just (RenderedLeaf _ nid)        -> nid
-            Just (RenderedStyled _ _ _)      -> -1
-            Just (RenderedAnimated _ _)      -> -1
-            Nothing                          -> -1
+      let nodeId1 = maybe (-1) renderedNodeId tree1
       let scrollable = Column (LayoutSettings [item (Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing })] True)
       renderWidget rs scrollable
       tree2 <- readIORef (rsRenderedTree rs)
-      let nodeId2 = case tree2 of
-            Just (RenderedContainer _ nid _) -> nid
-            Just (RenderedLeaf _ nid)        -> nid
-            Just (RenderedStyled _ _ _)      -> -2
-            Just (RenderedAnimated _ _)      -> -2
-            Nothing                          -> -2
+      let nodeId2 = maybe (-2) renderedNodeId tree2
       assertBool "node ID should change when scrollable changes" (nodeId1 /= nodeId2)
 
   , testCase "scrollColumn creates a scrollable Column" $ do
@@ -293,8 +283,7 @@ scrollViewTests = testGroup "ScrollView"
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (const True))
       renderWidget rs $ scrollColumn
-        [ Button ButtonConfig
-            { bcLabel = "click", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+        [ button "click" clickHandle
         ]
       dispatchEvent rs (actionId clickHandle)
       fired <- readIORef ref
@@ -317,8 +306,7 @@ stackTests = testGroup "Stack"
         createAction (modifyIORef' ref (+ 1))
       renderWidget rs $ Stack
         [ item (Text TextConfig { tcLabel = "bg", tcFontConfig = Nothing, tcTextColor = Nothing })
-        , item (Button ButtonConfig
-            { bcLabel = "overlay", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
+        , item (button "overlay" clickHandle)
         ]
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
@@ -332,8 +320,7 @@ stackTests = testGroup "Stack"
         [ item (Text TextConfig { tcLabel = "bg", tcFontConfig = Nothing, tcTextColor = Nothing })
         , item (column
           [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-          , Button ButtonConfig
-              { bcLabel = "action", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+          , button "action" clickHandle
           ])
         ]
       dispatchEvent rs (actionId clickHandle)
@@ -344,10 +331,8 @@ stackTests = testGroup "Stack"
       ref <- newIORef (0 :: Int)
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Stack [item (Button ButtonConfig
-        { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })]
-      renderWidget rs $ Stack [item (Button ButtonConfig
-        { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })]
+      renderWidget rs $ Stack [item (button "old" clickHandle)]
+      renderWidget rs $ Stack [item (button "new" clickHandle)]
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
@@ -398,8 +383,7 @@ textInputTests = testGroup "TextInput"
         th <- createOnChange (\t -> modifyIORef' textRef (const (show t)))
         pure (ch, th)
       let widget = column
-            [ Button ButtonConfig
-                { bcLabel = "ok", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+            [ button "ok" clickHandle
             , TextInput TextInputConfig
                 { tiInputType = InputText, tiHint = "hint", tiValue = ""
                 , tiOnChange = changeHandle
@@ -413,6 +397,41 @@ textInputTests = testGroup "TextInput"
       text  <- readIORef textRef
       click @?= True
       text  @?= show ("typed" :: String)
+
+  , testCase "a held widget that is also tapped fires each its own action, again after a re-render" $ do
+      fired <- newIORef ([] :: [String])
+      ((tap, hold), rs) <- withActions $
+        (,) <$> createAction (modifyIORef' fired ("tap" :)) <*> createAction (modifyIORef' fired ("hold" :))
+      let widget = Tappable tap (LongPressable hold
+            (Text TextConfig { tcLabel = "message", tcFontConfig = Nothing, tcTextColor = Nothing }))
+      renderWidget rs widget
+      renderWidget rs widget
+      dispatchEvent rs (actionId hold)
+      dispatchEvent rs (actionId tap)
+      readIORef fired >>= (@?= ["tap", "hold"])
+
+  , testCase "a label goes to its child's node, and again only when it changes" $ do
+      ((), rs) <- withActions (pure ())
+      let back l = Labelled l (Image ImageConfig
+            { icSource = ImageResource (ResourceName "ic_arrow_back"), icScaleType = ScaleFit })
+          -- As the stub prints a text property 8; a number one has no quotes.
+          labelled = "prop=8, value=\""
+          said l = labelled <> l <> "\""
+      ((), first) <- captureStderr (renderWidget rs (back "Back"))
+      ((), again) <- captureStderr (renderWidget rs (back "Back"))
+      ((), changed) <- captureStderr (renderWidget rs (back "Close"))
+      assertBool first (said "Back" `isInfixOf` first)
+      assertBool again (not (labelled `isInfixOf` again))
+      assertBool changed (said "Close" `isInfixOf` changed)
+
+  , testCase "a list tells where it is, and scrolls to its end on a new number" $ do
+      heard <- newIORef []
+      (change, rs) <- withActions $ createOnScroll (\p -> modifyIORef' heard (p :))
+      let list n = Scrolled change n (LazyColumn [item (Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing })])
+      renderWidget rs (list 0)
+      renderWidget rs (list 1)
+      mapM_ (dispatchScrollEvent rs (onScrollId change)) [1, 0, 2, 3, 4]
+      readIORef heard >>= (@?= [ListBoth, ListEnd, ListStart, ListMiddle])
 
   , testCase "re-render preserves text callbacks" $ do
       ref <- newIORef ("" :: String)
@@ -571,7 +590,7 @@ styledTests = testGroup "Styled"
   [ testCase "Styled Text renders without error" $ do
       ((), rs) <- withActions (pure ())
       renderWidget rs $ Styled (defaultStyle { wsPadding = Just 8.0 })
-        (Text TextConfig { tcLabel = "styled", tcFontConfig = Just (FontConfig 20.0), tcTextColor = Nothing })
+        (Text TextConfig { tcLabel = "styled", tcFontConfig = Just (fontOfSize 20.0), tcTextColor = Nothing })
 
   , testCase "Styled Button fires callback" $ do
       ref <- newIORef (0 :: Int)
@@ -580,7 +599,7 @@ styledTests = testGroup "Styled"
       renderWidget rs $ Styled (defaultStyle)
         (Button ButtonConfig
           { bcLabel = "tap", bcAction = clickHandle
-          , bcFontConfig = Just (FontConfig 16.0), bcTextColor = Nothing })
+          , bcFontConfig = Just (fontOfSize 16.0), bcTextColor = Nothing, bcEmphasis = Secondary })
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
@@ -591,8 +610,7 @@ styledTests = testGroup "Styled"
         createAction (modifyIORef' ref (const True))
       renderWidget rs $ Styled defaultStyle
         (column [ Text TextConfig { tcLabel = "info", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Button ButtonConfig
-                    { bcLabel = "go", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+                , button "go" clickHandle
                 ])
       dispatchEvent rs (actionId clickHandle)
       fired <- readIORef ref
@@ -603,7 +621,7 @@ styledTests = testGroup "Styled"
       renderWidget rs $
         Styled (defaultStyle { wsPadding = Just 12.0 })
           (Styled (defaultStyle)
-            (Text TextConfig { tcLabel = "double styled", tcFontConfig = Just (FontConfig 18.0), tcTextColor = Nothing }))
+            (Text TextConfig { tcLabel = "double styled", tcFontConfig = Just (fontOfSize 18.0), tcTextColor = Nothing }))
 
   , testCase "defaultStyle is a no-op" $ do
       ((), rs) <- withActions (pure ())
@@ -615,11 +633,9 @@ styledTests = testGroup "Styled"
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
       renderWidget rs $ Styled defaultStyle
-        (Button ButtonConfig
-          { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
+        (button "old" clickHandle)
       renderWidget rs $ Styled defaultStyle
-        (Button ButtonConfig
-          { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
+        (button "new" clickHandle)
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
@@ -638,8 +654,7 @@ textAlignTests = testGroup "TextAlignment"
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
       renderWidget rs $ Styled (defaultStyle { wsTextAlign = Just AlignCenter })
-        (Button ButtonConfig
-          { bcLabel = "tap", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
+        (button "tap" clickHandle)
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
@@ -662,10 +677,45 @@ colorTests = testGroup "Colors"
         createAction (modifyIORef' ref (+ 1))
       renderWidget rs $ Button ButtonConfig
         { bcLabel = "red", bcAction = clickHandle
-        , bcFontConfig = Nothing, bcTextColor = Just (Color 255 0 0 255) }
+        , bcFontConfig = Nothing, bcTextColor = Just (Color 255 0 0 255), bcEmphasis = Secondary }
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1
+
+  , testCase "a button sends its emphasis when it is new and when it changes" $ do
+      (clickHandle, rs) <- withActions $
+        createAction (pure ())
+      let go label emphasis = Button ButtonConfig
+            { bcLabel = label, bcAction = clickHandle
+            , bcFontConfig = Nothing, bcTextColor = Nothing, bcEmphasis = emphasis }
+      ((), new) <- captureStderr (renderWidget rs (go "go" Secondary))
+      node <- maybe (-1) renderedNodeId <$> readIORef (rsRenderedTree rs)
+      let emphasis value = "setNumProp(node=" ++ show node ++ ", prop=31, value=" ++ value
+      assertBool new (emphasis "1.00)" `isInfixOf` new)
+      ((), primary) <- captureStderr (renderWidget rs (go "go" Primary))
+      assertBool primary (emphasis "0.00)" `isInfixOf` primary)
+      ((), relabelled) <- captureStderr (renderWidget rs (go "went" Primary))
+      assertBool relabelled (not (emphasis "" `isInfixOf` relabelled))
+
+  , testCase "a badge sends its count and quietness when it is new and when they change" $ do
+      ((), rs) <- withActions (pure ())
+      let quietly count = Badge BadgeConfig { bdCount = count, bdQuiet = True }
+      ((), new) <- captureStderr (renderWidget rs (badge 3))
+      node <- maybe (-1) renderedNodeId <$> readIORef (rsRenderedTree rs)
+      let sets prop value out = ("setNumProp(node=" ++ show node ++ ", prop=" ++ prop ++ ", value=" ++ value ++ ")") `isInfixOf` out
+          setsAny prop out = ("setNumProp(node=" ++ show node ++ ", prop=" ++ prop ++ ",") `isInfixOf` out
+      assertBool new (sets "32" "3.00" new && sets "33" "0.00" new)
+      ((), muted) <- captureStderr (renderWidget rs (quietly 3))
+      assertBool muted (sets "33" "1.00" muted && not (setsAny "32" muted))
+      ((), more) <- captureStderr (renderWidget rs (quietly 4))
+      kept <- maybe (-1) renderedNodeId <$> readIORef (rsRenderedTree rs)
+      assertBool more (sets "32" "4.00" more && kept == node)
+
+  , testCase "the system style is Material's baseline where the platform can't say" $ do
+      style <- systemStyle
+      style @?= baselineStyle False
+      scAccent (ssColors style) @?= Color 0x67 0x50 0xA4 0xFF
+      sfLabel (ssFonts style) @?= (fontOfSize 14) { fontWeight = FontBold }
 
   , testCase "coloredText renders without error" $ do
       ((), rs) <- withActions (pure ())
@@ -683,7 +733,7 @@ colorTests = testGroup "Colors"
       renderWidget rs $ Styled (defaultStyle { wsBackgroundColor = Just (Color 0 255 0 255) })
         (Button ButtonConfig
           { bcLabel = "colored", bcAction = clickHandle
-          , bcFontConfig = Nothing, bcTextColor = Just (Color 255 0 0 255) })
+          , bcFontConfig = Nothing, bcTextColor = Just (Color 255 0 0 255), bcEmphasis = Secondary })
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
       count @?= 1

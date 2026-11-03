@@ -2,7 +2,7 @@
 # Android horizontal scroll test: install horizontal-scroll APK, assert HorizontalScrollView
 # renders, swipe left to reveal "Reached End" button, tap it.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, HORIZONTAL_SCROLL_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

@@ -3,7 +3,7 @@
 # runs and start/stop scan don't crash.
 #
 # When BLE_SIM=1 (API 33+ emulator with netsim virtual Bluetooth,
-# see emulator-all.nix) the test additionally:
+# see emulator.nix) the test additionally:
 #   - starts a virtual BLE peripheral (ble_peripheral.py via bumble)
 #     in the emulator's netsim radio scene,
 #   - asserts the hatter scan callback receives its advertisement
@@ -11,7 +11,7 @@
 #   - connects to it from hatter code and asserts the connection
 #     round trip (BleConnectionEstablished / BleConnectionClosed).
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, BLE_APK, PACKAGE, ACTIVITY, WORK_DIR
 # Additionally when BLE_SIM=1:
 #   BUMBLE_PYTHON: python interpreter with the bumble package

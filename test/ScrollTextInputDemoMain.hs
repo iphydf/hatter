@@ -14,8 +14,9 @@ import Hatter
   )
 import Hatter.AppContext (AppContext)
 import Hatter.Widget
-  ( ButtonConfig(..), InputType(..), LayoutSettings(..), TextConfig(..)
+  ( InputType(..), LayoutSettings(..), TextConfig(..)
   , TextInputConfig(..), Widget(..), item, row
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -58,9 +59,7 @@ scrollTextInputView save back onWeight onNotes = pure $ Column (LayoutSettings
       , tiAutoFocus  = False
       })
   , item (row
-    [ Button ButtonConfig
-        { bcLabel = "Save", bcAction = save, bcFontConfig = Nothing, bcTextColor = Nothing }
-    , Button ButtonConfig
-        { bcLabel = "Back", bcAction = back, bcFontConfig = Nothing, bcTextColor = Nothing }
+    [ button "Save" save
+    , button "Back" back
     ])
   ] True)

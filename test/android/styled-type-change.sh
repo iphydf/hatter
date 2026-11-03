@@ -10,7 +10,7 @@
 #   2. After switch, ScreenB renders with STYLED_BUTTON
 #   3. The background color (setBackgroundColor) is applied to the new node
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, STYLED_TYPE_CHANGE_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

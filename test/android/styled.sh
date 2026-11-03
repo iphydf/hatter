@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android styled test: install counter APK, assert setNumProp calls for fontSize, padding, and gravity.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, COUNTER_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
