@@ -8,16 +8,23 @@
  *          Build.MODEL, Build.VERSION.RELEASE, and DisplayMetrics.
  * iOS:     UIBridgeIOS.m calls setters in setup_ios_platform_globals
  *          after querying utsname, UIDevice, and UIScreen.
+ * Qt:      qt_main.c calls setters, the graphics too.
  * Desktop: falls back to sensible defaults ("desktop", "unknown", etc.).
+ *
+ * The name is the one the user gave the device: Android's device name
+ * setting, the host name with Qt and in the terminal. The model stands in
+ * where a platform sets none.
  */
 
 #include <stddef.h>
 
 static const char *g_device_model = NULL;
+static const char *g_device_name = NULL;
 static const char *g_device_os_version = NULL;
 static const char *g_device_screen_density = NULL;
 static const char *g_device_screen_width = NULL;
 static const char *g_device_screen_height = NULL;
+static const char *g_device_graphics = NULL;
 
 void setDeviceModel(const char *value)
 {
@@ -27,6 +34,16 @@ void setDeviceModel(const char *value)
 const char* getDeviceModel(void)
 {
     return g_device_model ? g_device_model : "desktop";
+}
+
+void setDeviceName(const char *value)
+{
+    g_device_name = value;
+}
+
+const char* getDeviceName(void)
+{
+    return g_device_name ? g_device_name : getDeviceModel();
 }
 
 void setDeviceOsVersion(const char *value)
@@ -67,4 +84,14 @@ void setDeviceScreenHeight(const char *value)
 const char* getDeviceScreenHeight(void)
 {
     return g_device_screen_height ? g_device_screen_height : "0";
+}
+
+void setDeviceGraphics(const char *value)
+{
+    g_device_graphics = value;
+}
+
+const char* getDeviceGraphics(void)
+{
+    return g_device_graphics ? g_device_graphics : "";
 }

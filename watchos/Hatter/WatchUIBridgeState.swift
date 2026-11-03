@@ -57,6 +57,9 @@ class WatchUIBridgeState: ObservableObject {
         case 6: // UI_PROP_WEBVIEW_URL
             os_log("setStrProp(node=%d, webviewUrl=\"%{public}s\")", log: bridgeLog, type: .info, nodeId, value)
             node.text = value
+        case 8: // UI_PROP_LABEL
+            os_log("setStrProp(node=%d, label=\"%{public}s\")", log: bridgeLog, type: .info, nodeId, value)
+            node.label = value
         default:
             os_log("setStrProp: unknown propId %d", log: bridgeLog, type: .info, propId)
         }
@@ -100,7 +103,10 @@ class WatchUIBridgeState: ObservableObject {
             os_log("setNumProp(node=%d, touchPassthrough=%.0f) — no-op on watchOS", log: bridgeLog, type: .info, nodeId, value)
         case 13: // UI_PROP_WIDTH
             os_log("setNumProp(node=%d, width=%.1f)", log: bridgeLog, type: .info, nodeId, value)
-            node.width = CGFloat(value)
+            node.width = value.isNaN ? nil : CGFloat(value)
+        case 30: // UI_PROP_CHECKED
+            os_log("setNumProp(node=%d, checked=%.0f)", log: bridgeLog, type: .info, nodeId, value)
+            node.checked = value != 0
         default:
             os_log("setNumProp: unknown propId %d", log: bridgeLog, type: .info, propId)
         }

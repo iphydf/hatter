@@ -7,6 +7,7 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <android/trace.h>
 #elif defined(__APPLE__)
 #include <os/log.h>
 
@@ -30,5 +31,22 @@ void hatterLog(const char *msg) {
     os_log_with_type(haskell_log(), OS_LOG_TYPE_INFO, "%{public}s", msg);
 #else
     fprintf(stderr, "[Hatter] %s\n", msg);
+#endif
+}
+
+/* Begin a named section of the calling thread's work in the system trace
+ * (Perfetto on Android). Elsewhere it does nothing. */
+void hatterTraceBegin(const char *name) {
+#ifdef __ANDROID__
+    ATrace_beginSection(name);
+#else
+    (void)name;
+#endif
+}
+
+/* End the calling thread's innermost section from hatterTraceBegin. */
+void hatterTraceEnd(void) {
+#ifdef __ANDROID__
+    ATrace_endSection();
 #endif
 }
