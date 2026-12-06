@@ -1,12 +1,13 @@
 # Reusable builder functions for hatter based projects.
 #
-# Returns an attrset of 6 builder functions:
+# Returns an attrset of 6 builder functions and a GHC:
 #   mkAndroidLib       — cross-compile Haskell to .so for Android (aarch64 or armv7a)
 #   mkApk              — package .so + Java + resources into signed APK
 #   mkIOSLib           — compile Haskell to .a for iOS (device or simulator)
 #   mkSimulatorApp     — stage iOS sources + pre-built library for xcodebuild
 #   mkWatchOSLib       — compile Haskell to .a for watchOS (device or simulator)
 #   mkWatchOSSimulatorApp — stage watchOS sources + pre-built library for xcodebuild
+#   ghc                — the cross GHC for androidArch
 #
 # Usage:
 #   let lib = import ./lib.nix { sources = import ../npins; };
@@ -17,13 +18,11 @@ let
     aarch64 = {
       crossAttr = "aarch64-android-prebuilt";
       ndkTarget = "aarch64-linux-android26";
-      ghcPkgArch = "aarch64-linux";
       abiDir = "arm64-v8a";
     };
     armv7a = {
       crossAttr = "armv7a-android-prebuilt";
       ndkTarget = "armv7a-linux-androideabi26";
-      ghcPkgArch = "armv7-linux";
       abiDir = "armeabi-v7a";
     };
   }.${androidArch};
@@ -43,14 +42,20 @@ let
 
   # --- Android cross-compilation infrastructure ---
   androidPkgs = pkgs.pkgsCross.${archConfig.crossAttr};
+  # Shipped in the APK beside libhatter.so, so they need 16 KB pages like it.
+  # Some Android 15 devices use them.
+  withBigPages = drv: drv.overrideAttrs (old: {
+    configureFlags = old.configureFlags ++ [ "LDFLAGS=-Wl,-z,max-page-size=16384" ];
+  });
+  androidGmp = withBigPages androidPkgs.gmp;
+  androidLibffi = withBigPages androidPkgs.libffi;
   # armv7a uses the LLVM backend (no NCG for 32-bit ARM).  Building profiled
   # libraries with the LLVM ARM backend triggers an llc crash in
   # ARMAsmPrinter::emitXXStructor (LLVM bug).  Disable profiling for armv7a.
   ghc = if androidArch == "armv7a"
-    then androidPkgs.haskellPackages.ghc.override { enableProfiledLibs = false; }
-    else androidPkgs.haskellPackages.ghc;
+    then (import ./ghc.nix androidPkgs).ghc.override { enableProfiledLibs = false; }
+    else (import ./ghc.nix androidPkgs).ghc;
   ghcCmd = "${ghc}/bin/${ghc.targetPrefix}ghc";
-  ghcPkgDir = "${ghc}/lib/${ghc.targetPrefix}ghc-${ghc.version}/lib/${archConfig.ghcPkgArch}-ghc-${ghc.version}";
 
   androidComposition = pkgs.androidenv.composeAndroidPackages {
     includeNDK = true;
@@ -71,7 +76,7 @@ let
 
   # --- Apple (iOS/watchOS) shared infrastructure ---
   applePkgs = import sources.nixpkgs {};
-  appleGhc = applePkgs.haskellPackages.ghc;
+  appleGhc = (import ./ghc.nix applePkgs).ghc;
 
   # Issue #216: Constrain instruction set to deviceCpu on device builds
   # to prevent ARMv8.4+ instructions (UDOT/SDOT) that crash on pre-A13.
@@ -117,7 +122,8 @@ let
     "dialog_bridge" "location_bridge" "auth_session_bridge"
     "platform_sign_in_bridge" "camera_bridge" "bottom_sheet_bridge"
     "http_bridge" "network_status_bridge" "animation_bridge"
-    "redraw_bridge" "files_dir" "device_info"
+    "redraw_bridge" "files_dir" "device_info" "notification_bridge"
+    "call_audio_bridge" "call_video_bridge" "picture_bridge"
   ];
 
   # Bridge headers shipped in output include/
@@ -126,6 +132,7 @@ let
     "BleBridge.h" "DialogBridge.h" "LocationBridge.h" "AuthSessionBridge.h"
     "PlatformSignInBridge.h" "CameraBridge.h" "BottomSheetBridge.h"
     "HttpBridge.h" "NetworkStatusBridge.h" "AnimationBridge.h" "RedrawBridge.h"
+    "NotificationBridge.h" "CallAudioBridge.h" "CallVideoBridge.h" "PictureBridge.h"
   ];
 
   # Android C files with identical NDK compile pattern (JNI_PACKAGE=me_jappie_hatter)
@@ -135,6 +142,8 @@ let
     "auth_session_android" "platform_sign_in_android" "camera_bridge_android"
     "bottom_sheet_android" "http_bridge_android" "network_status_android"
     "animation_bridge_android" "redraw_bridge_android"
+    "notification_bridge_android" "call_audio_android"
+    "call_video_android" "picture_bridge_android"
   ];
 
   # Haskell symbols kept alive via -u linker flags.
@@ -148,7 +157,7 @@ let
     "haskellOnBottomSheetResult" "haskellOnHttpResult"
     "haskellOnNetworkStatusChange" "haskellLogLocale"
   ];
-  androidOnlySymbols = [ "haskellOnUITextChange" ];
+  androidOnlySymbols = [ "haskellOnUITextChange" "haskellResetUI" "haskellOnBack" "haskellOnNotificationOpened" "haskellOnCallButton" "haskellOnLazyBind" "haskellOnFilePicked" "haskellOnPicturePicked" ];
   appleOnlySymbols = [ "haskellLogDeviceInfo" ];
 
   # -------------------------------------------------------------------------
@@ -156,10 +165,10 @@ let
   # -------------------------------------------------------------------------
 
   # NDK compile one C file with JNI_PACKAGE and standard includes
-  ndkCompileJni = hatterSrc: cName:
+  ndkCompileJni = hatterSrc: flags: cName:
     ''
       ${ndkCc} -c -fPIC \
-        -DJNI_PACKAGE=me_jappie_hatter \
+        -DJNI_PACKAGE=me_jappie_hatter ${flags} \
         -I${sysroot}/usr/include \
         -I$RTS_INCLUDE \
         -I${hatterSrc}/include \
@@ -340,6 +349,7 @@ open(sys.argv[1], "w").write(yml)
     };
 
 in {
+  inherit ghc;
 
   # ---------------------------------------------------------------------------
   # mkAndroidLib: Cross-compile Haskell to shared .so for Android (aarch64/armv7a)
@@ -358,12 +368,15 @@ in {
     , extraGhcFlags ? []        # additional flags passed to cross-GHC
     , maxNodes ? 256            # static pool size (ignored when dynamicNodePool=true)
     , dynamicNodePool ? false   # use malloc/realloc instead of fixed array
+    , threadedRts ? false       # run forkIO threads between JNI callbacks too
+    , rtsOpts ? null            # RTS options, e.g. "-T" to keep GHC.Stats
     , soMaxSizeMB ? 200         # fail build if .so exceeds this (MB), catches whole-archive bloat
     }:
     let
       # Must match HatterActivity.java's System.loadLibrary("hatter").
       # Not configurable — any other name guarantees UnsatisfiedLinkError.
       soName = "libhatter.so";
+      rtsOptsFlag = if rtsOpts == null then "" else "-DHATTER_RTS_OPTS='\"${rtsOpts}\"'";
 
       jniPackageMacro = builtins.replaceStrings ["."] ["_"] javaPackageName;
 
@@ -381,7 +394,7 @@ in {
       src = hatterSrc + "/src";
 
       nativeBuildInputs = [ ghc ];
-      buildInputs = [ androidPkgs.libffi androidPkgs.gmp ];
+      buildInputs = [ androidLibffi androidGmp ];
 
       buildPhase = ''
         # Clean stale build artifacts from the source tree.
@@ -401,7 +414,7 @@ in {
         # Core library C files always use me_jappie_hatter because
         # native methods are declared on HatterActivity (the library's
         # own class), not the consumer's subclass.
-        ${builtins.concatStringsSep "\n" (map (ndkCompileJni hatterSrc) androidJniBridgeFiles)}
+        ${builtins.concatStringsSep "\n" (map (ndkCompileJni hatterSrc rtsOptsFlag) androidJniBridgeFiles)}
 
         ${ndkCc} -c -fPIC \
           ${if dynamicNodePool then "-DDYNAMIC_NODE_POOL"
@@ -446,7 +459,9 @@ in {
 
         # Step 3: Link shared library.
         # Discover boot library paths dynamically — hash suffixes vary.
-        GHC_PKG_DIR="${ghcPkgDir}"
+        # Under GHC's libdir, whose per-platform directory GHC 9.14 names with
+        # a hash suffix.
+        GHC_PKG_DIR="$GHC_LIBDIR"
 
         find_lib() {
           local result
@@ -462,7 +477,11 @@ in {
           echo "$result"
         }
 
+        ${if threadedRts then ''
+        RTS_LIB=$(find "$GHC_PKG_DIR" -name 'libHSrts-*_thr.a' | head -1)
+        '' else ''
         RTS_LIB=$(find_lib "rts")
+        ''}
         GHC_PRIM_LIB=$(find_lib "ghc-prim")
         GHC_BIGNUM_LIB=$(find_lib "ghc-bignum")
         GHC_INTERNAL_LIB=$(find_lib "ghc-internal")
@@ -504,11 +523,12 @@ in {
           Main.o \
           numa_stubs.o \
           run_main.o \
-          -optl-L${androidPkgs.gmp}/lib \
-          -optl-L${androidPkgs.libffi}/lib \
+          -optl-L${androidGmp}/lib \
+          -optl-L${androidLibffi}/lib \
           -optl-lffi \
           -optl-lgmp \
           -optl-llog \
+          -optl-landroid \
           -optl-Wl,-z,max-page-size=16384 \
           -optl-Wl,--gc-sections \
           ${builtins.concatStringsSep " \\\n          "
@@ -563,8 +583,16 @@ in {
         echo "Stripped: $((SO_BEFORE / 1048576)) MB -> $((SO_AFTER / 1048576)) MB"
 
         # Bundle runtime dependencies (not provided by Android)
-        cp ${androidPkgs.gmp}/lib/libgmp.so $out/lib/${archConfig.abiDir}/
-        cp ${androidPkgs.libffi}/lib/libffi.so $out/lib/${archConfig.abiDir}/
+        cp ${androidGmp}/lib/libgmp.so $out/lib/${archConfig.abiDir}/
+        cp ${androidLibffi}/lib/libffi.so $out/lib/${archConfig.abiDir}/
+
+        echo "Checking for 16 KB page alignment..."
+        for so in $out/lib/${archConfig.abiDir}/*.so; do
+          ${ndk}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -lW "$so" \
+            | awk -v so="$(basename "$so")" '
+                $1 == "LOAD" && strtonum($NF) < 16384 { print so ": LOAD aligned to " $NF; bad = 1 }
+                END { exit bad }'
+        done
       '';
     };
 
@@ -578,6 +606,9 @@ in {
     , baseJavaSrc ? null      # path to hatter's android/java/ for consumer APKs
     , apkName ? "app.apk"
     , name ? "app-apk"
+    , keystore ? null         # signs the APK with its key "debug", password
+                              # "android". If null, each build makes a new
+                              # one, which Android won't install over the last
     }:
     let
       resolvedLibs =
@@ -648,6 +679,9 @@ in {
         ${buildTools}/zipalign -f 4 unsigned.apk aligned.apk
 
         echo "=== Step 7: Sign APK ==="
+        ${if keystore != null then ''
+        cp ${keystore} debug.keystore
+        '' else ''
         keytool -genkeypair \
           -keystore debug.keystore \
           -storepass android \
@@ -657,6 +691,7 @@ in {
           -keysize 2048 \
           -validity 10000 \
           -dname "CN=Debug, OU=Debug, O=Debug, L=Debug, ST=Debug, C=US"
+        ''}
 
         ${buildTools}/apksigner sign \
           --ks debug.keystore \

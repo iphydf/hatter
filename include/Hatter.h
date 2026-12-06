@@ -82,6 +82,14 @@ void setDeviceModel(const char *value);
  * or falls back to "desktop". */
 const char* getDeviceModel(void);
 
+/* Set the name the user gave the device. Called by platform bridges during
+ * init. The caller owns the memory (must be strdup'd). */
+void setDeviceName(const char *value);
+
+/* Get the device's name. Returns the value set by setDeviceName(), or falls
+ * back to the model. */
+const char* getDeviceName(void);
+
 /* Set the OS version string. Called by platform bridges during init. */
 void setDeviceOsVersion(const char *value);
 
@@ -105,6 +113,12 @@ void setDeviceScreenHeight(const char *value);
 
 /* Get the screen height string, or "0" on desktop. */
 const char* getDeviceScreenHeight(void);
+
+/* Set what draws the app's window, e.g. "OpenGL: <renderer>" or "software". */
+void setDeviceGraphics(const char *value);
+
+/* Get what draws the app's window, or "" where the platform doesn't say. */
+const char* getDeviceGraphics(void);
 
 /* Log all device info fields via platformLog.
  * Called from platform bridges after setDevice*() calls. */
