@@ -5,7 +5,7 @@
 # The emulator always has network connectivity, so the bridge should
 # report connected=True with some transport type.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, NETWORK_STATUS_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

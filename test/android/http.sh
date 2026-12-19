@@ -2,7 +2,7 @@
 # Android HTTP test: install HTTP demo APK, launch with --ez autotest true,
 # assert the autotest stub returns success with status 200.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, HTTP_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

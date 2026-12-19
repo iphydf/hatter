@@ -20,7 +20,7 @@ import Hatter
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
 import Hatter.BottomSheet (BottomSheetConfig(..), BottomSheetState(..), showBottomSheet)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -49,10 +49,5 @@ main = do
 bottomSheetDemoView :: Action -> IO Widget
 bottomSheetDemoView onShowActions = pure $ column
   [ Text TextConfig { tcLabel = "BottomSheet Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Show Actions"
-      , bcAction     = onShowActions
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Show Actions" onShowActions
   ]

@@ -18,6 +18,7 @@ class WatchUINode: ObservableObject, Identifiable {
     @Published var backgroundColor: String?
     @Published var imageResource: String?
     @Published var imageFile: String?
+    @Published var label: String?
     @Published var imageData: Data?
     @Published var scaleType: Int32 = 0
     @Published var mapLatitude: Double?
@@ -25,6 +26,7 @@ class WatchUINode: ObservableObject, Identifiable {
     @Published var mapZoom: Double?
     @Published var translateX: CGFloat = 0
     @Published var translateY: CGFloat = 0
+    @Published var checked: Bool = false
     @Published var children: [WatchUINode] = []
 
     init(id: Int32, nodeType: Int32) {

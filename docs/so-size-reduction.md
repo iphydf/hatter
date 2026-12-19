@@ -6,7 +6,7 @@ Analysis of the `libhatter.so` size and concrete strategies to reduce it for And
 
 ## Current State
 
-The counter demo app produces a `.so` of **~80 MB** (after `--strip-debug`). For a minimal counter app this is large — Flutter equivalents ship at ~5-8 MB. The CI size guard in `emulator-all.nix` hard-fails at 120 MB, and `mkAndroidLib` warns at 200 MB (configurable via `soMaxSizeMB`).
+The counter demo app produces a `.so` of **~80 MB** (after `--strip-debug`). For a minimal counter app this is large — Flutter equivalents ship at ~5-8 MB. The CI size guard in `emulator.nix` hard-fails at 120 MB, and `mkAndroidLib` warns at 200 MB (configurable via `soMaxSizeMB`).
 
 ### Why it's large
 

@@ -25,7 +25,7 @@ import Hatter
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
 import Hatter.NetworkStatus (NetworkStatusState(..), NetworkStatus(..), NetworkTransport(..), startNetworkMonitoring, stopNetworkMonitoring)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -57,8 +57,6 @@ main = do
 networkStatusDemoView :: Action -> Action -> IO Widget
 networkStatusDemoView onStartMonitoring onStopMonitoring = pure $ column
   [ Text TextConfig { tcLabel = "Network Status Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel = "Start Monitoring", bcAction = onStartMonitoring, bcFontConfig = Nothing, bcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel = "Stop Monitoring", bcAction = onStopMonitoring, bcFontConfig = Nothing, bcTextColor = Nothing }
+  , button "Start Monitoring" onStartMonitoring
+  , button "Stop Monitoring" onStopMonitoring
   ]

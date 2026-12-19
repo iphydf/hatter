@@ -63,7 +63,7 @@ WRAPPER
         else {}));
 
   # Cross-compilation toolchain
-  androidPkgs = pkgs.pkgsCross.${archConfig.crossAttr};
+  inherit (import ./lib.nix { inherit sources androidArch; }) androidPkgs;
 
   # --- TH support: static C libraries ---
   # Static versions of C libraries so iserv-proxy-interpreter can be
@@ -104,6 +104,19 @@ WRAPPER
   # with cross-compilation's external interpreter.
   vectorOverride = self: super: {
     vector = pkgs.haskell.lib.dontBenchmark (pkgs.haskell.lib.dontCheck super.vector);
+  };
+
+  # splitmix seeds itself with getentropy, which bionic has from API level 28
+  # on. Older levels have arc4random_buf.
+  splitmixOverride = self: super: {
+    splitmix = pkgs.haskell.lib.overrideCabal super.splitmix (old: {
+      postPatch = (old.postPatch or "") + ''
+        substituteInPlace cbits-unix/init.c \
+          --replace-fail 'int r = getentropy(&result, sizeof(uint64_t));' \
+            'arc4random_buf(&result, sizeof(uint64_t)); int r = 0;' \
+          --replace-fail '#include <unistd.h>' '#include <stdlib.h>'
+      '';
+    });
   };
 
   # Template Haskell cross-compilation: package DB patching.
@@ -156,22 +169,24 @@ WRAPPER
   };
 
   # Build iserv-proxy-interpreter as a static binary so QEMU can
-  # run it without Android's dynamic linker.
-  # --export-dynamic populates .dynsym so our dlsym can find symbols.
-  # --hash-style=sysv provides DT_HASH (needed by our dlsym impl);
-  #   dl_impl.c also handles DT_GNU_HASH as fallback.
+  # run it without Android's dynamic linker. It stays unstripped for the
+  # symbol table dl_impl.c reads.
   #
   # aarch64 uses -pie for ASLR compatibility; armv7a uses plain static
   # because ARM32 CRT startup doesn't reliably relocate .dynsym entries
   # in static PIE, causing dlsym to return pre-relocation offsets.
   iservStaticFlags = [
     "--ghc-option=-optl-static"
-    "--ghc-option=-optl-Wl,--export-dynamic"
-    "--ghc-option=-optl-Wl,--hash-style=sysv"
+    # Keep the library code the interpreter doesn't use. Template Haskell
+    # splices call it.
+    "--ghc-option=-optl-Wl,--no-gc-sections"
     "--extra-lib-dirs=${gmpStatic}/lib"
     "--extra-lib-dirs=${libffiStatic}/lib"
     "--extra-lib-dirs=${numactlStatic}/lib"
     "--extra-lib-dirs=${libdlNative}/lib"
+    # Its symbol table names functions newer than our API level. It links the
+    # NDK's static libc, which has them all.
+    "--ghc-option=-optc-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__"
   ];
 
   # aarch64 uses -pie for ASLR.  ARM32 omits it (see above).
@@ -187,11 +202,11 @@ WRAPPER
   ];
 
   thIservOverride = self: super: {
-    iserv-proxy = pkgs.haskell.lib.appendConfigureFlags super.iserv-proxy
+    iserv-proxy = pkgs.haskell.lib.dontStrip (pkgs.haskell.lib.appendConfigureFlags super.iserv-proxy
       (iservStaticFlags
        ++ (if androidArch == "aarch64"
            then iservPieFlag ++ iservAarch64Flags
-           else []));
+           else [])));
   };
 
   # armv7a: disable profiling at the package level — the armv7a cross-GHC
@@ -239,6 +254,7 @@ WRAPPER
     let
       common = pkgs.lib.composeManyExtensions [
         vectorOverride
+        splitmixOverride
         unwitchOverride
         thPackageDbOverride
         thIservOverride
@@ -253,11 +269,11 @@ WRAPPER
   # ARMAsmPrinter::emitXXStructor when compiling profiled libraries.
   ghcOverride = if androidArch == "armv7a"
     then {
-      ghc = androidPkgs.haskellPackages.ghc.override { enableProfiledLibs = false; };
+      ghc = (import ./ghc.nix androidPkgs).ghc.override { enableProfiledLibs = false; };
     }
     else {};
 
-  crossHaskellPkgs = androidPkgs.haskellPackages.override ({
+  crossHaskellPkgs = (import ./ghc.nix androidPkgs).override ({
     overrides = pkgs.lib.composeExtensions defaultOverrides hpkgs;
   } // ghcOverride);
 
@@ -273,7 +289,7 @@ WRAPPER
   # Replicates the wrapper pattern from nixpkgs generic-builder.nix so
   # mkAndroidLib can pass -fexternal-interpreter -pgmi <wrapper> to GHC.
   iservHost = crossHaskellPkgs.iserv-proxy;   # target binary (statically linked)
-  iservBuild = pkgs.haskellPackages.iserv-proxy; # native build-host binary
+  iservBuild = (import ./ghc.nix pkgs).iserv-proxy; # native build-host binary
   emulatorCmd = if androidArch == "aarch64"
     then "${pkgs.qemu-user}/bin/qemu-aarch64"   # overlay adds -B 0x4000000000
     else "${pkgs.qemu-user}/bin/qemu-arm";

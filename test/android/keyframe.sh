@@ -3,7 +3,7 @@
 # tap "Trigger Keyframe" to start the 3-keyframe animation,
 # verify logcat shows expected animation coordinates.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, KEYFRAME_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

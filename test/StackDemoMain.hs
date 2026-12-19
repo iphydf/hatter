@@ -11,7 +11,7 @@ import Data.Text qualified as Text
 import Foreign.Ptr (Ptr)
 import Hatter (startMobileApp, platformLog, loggingMobileContext, MobileApp(..), newActionState, runActionM, createAction, Action)
 import Hatter.AppContext (AppContext)
-import Hatter.Widget (ButtonConfig(..), Color(..), TextConfig(..), Widget(..), WidgetStyle(..), defaultStyle, item)
+import Hatter.Widget (Color(..), TextConfig(..), Widget(..), WidgetStyle(..), defaultStyle, item, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -42,12 +42,7 @@ stackDemoView counterState onTap = do
           , tcTextColor = Nothing
           }))
     , -- Layer 1 (middle): tappable button
-      item (Button ButtonConfig
-        { bcLabel = "Tap overlay"
-        , bcAction = onTap
-        , bcFontConfig = Nothing
-        , bcTextColor = Nothing
-        })
+      item (button "Tap overlay" onTap)
     , -- Layer 2 (top): passthrough overlay — touches must pass through to button
       item (Styled (defaultStyle { wsTouchPassthrough = Just True
                            , wsBackgroundColor = Just (Color 0 0 0 0)

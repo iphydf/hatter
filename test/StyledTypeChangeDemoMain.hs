@@ -11,6 +11,9 @@
 -- that the style is visually applied after the switch by checking that
 -- the correct widget types exist with the expected labels AND that the
 -- platform logs show the style being applied (or not).
+--
+-- A text beside it has a width on the first screen and none on the
+-- second, which the platform is told is no longer set.
 module Main where
 
 import Data.IORef (IORef, newIORef, readIORef, modifyIORef')
@@ -19,7 +22,7 @@ import Data.Word (Word8)
 import Foreign.Ptr (Ptr)
 import Hatter (startMobileApp, platformLog, loggingMobileContext, MobileApp(..), newActionState, runActionM, createAction, Action)
 import Hatter.AppContext (AppContext)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), WidgetStyle(..), Color(..), column, defaultStyle)
+import Hatter.Widget (ButtonConfig(..), Emphasis(..), TextConfig(..), Widget(..), WidgetStyle(..), Color(..), column, defaultStyle, button)
 
 data Screen = ScreenA | ScreenB
   deriving (Show, Eq)
@@ -79,13 +82,15 @@ styledTypeChangeView screenState switchAction noopAction = do
             , bcAction = noopAction
             , bcFontConfig = Nothing
             , bcTextColor = Just whiteText
+            , bcEmphasis = Secondary
             })
   pure $ column
-    [ Button ButtonConfig
-        { bcLabel = "Switch screen"
-        , bcAction = switchAction
-        , bcFontConfig = Nothing
-        , bcTextColor = Nothing
-        }
+    [ button "Switch screen" switchAction
     , styledChild
+    , Styled defaultStyle { wsWidth = if screen == ScreenA then Just 200 else Nothing }
+        (Text TextConfig
+          { tcLabel = "WIDTH_TEXT"
+          , tcFontConfig = Nothing
+          , tcTextColor = Nothing
+          })
     ]

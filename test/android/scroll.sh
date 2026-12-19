@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android scroll test: install scroll APK, assert ScrollView renders, swipe reveals button, tap it.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, SCROLL_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

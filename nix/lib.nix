@@ -1,29 +1,29 @@
 # Reusable builder functions for hatter based projects.
 #
-# Returns an attrset of 6 builder functions:
+# Returns an attrset of 6 builder functions and a GHC:
 #   mkAndroidLib       — cross-compile Haskell to .so for Android (aarch64 or armv7a)
 #   mkApk              — package .so + Java + resources into signed APK
 #   mkIOSLib           — compile Haskell to .a for iOS (device or simulator)
 #   mkSimulatorApp     — stage iOS sources + pre-built library for xcodebuild
 #   mkWatchOSLib       — compile Haskell to .a for watchOS (device or simulator)
 #   mkWatchOSSimulatorApp — stage watchOS sources + pre-built library for xcodebuild
+#   ghc                — the cross GHC for androidArch
 #
 # Usage:
 #   let lib = import ./lib.nix { sources = import ../npins; };
 #   in lib.mkAndroidLib { hatterSrc = ../.; mainModule = ../test/ScrollDemoMain.hs; }
 { sources, androidArch ? "aarch64", deviceCpu ? null }:
 let
+  androidApi = "26";
   archConfig = {
     aarch64 = {
       crossAttr = "aarch64-android-prebuilt";
-      ndkTarget = "aarch64-linux-android26";
-      ghcPkgArch = "aarch64-linux";
+      ndkTarget = "aarch64-linux-android${androidApi}";
       abiDir = "arm64-v8a";
     };
     armv7a = {
       crossAttr = "armv7a-android-prebuilt";
-      ndkTarget = "armv7a-linux-androideabi26";
-      ghcPkgArch = "armv7-linux";
+      ndkTarget = "armv7a-linux-androideabi${androidApi}";
       abiDir = "armeabi-v7a";
     };
   }.${androidArch};
@@ -42,18 +42,45 @@ let
   };
 
   # --- Android cross-compilation infrastructure ---
-  androidPkgs = pkgs.pkgsCross.${archConfig.crossAttr};
+  ndkVersion = "29.0.14206865";
+  androidPkgs = import nixpkgsSrc {
+    crossSystem = pkgs.lib.systems.examples.${archConfig.crossAttr} // {
+      androidSdkVersion = androidApi;
+      androidNdkVersion = builtins.head (pkgs.lib.splitString "." ndkVersion);
+    };
+    config.allowUnfree = true;
+    config.android_sdk.accept_license = true;
+    # nixpkgs leaves the API level out of -target. Its own __ANDROID_API__ then
+    # warns, and libtool thinks -fPIC doesn't work.
+    crossOverlays = [
+      (final: prev: {
+        stdenv = prev.overrideCC prev.stdenv (prev.stdenv.cc.override (old: {
+          extraBuildCommands = (old.extraBuildCommands or "") + ''
+            echo "-target ${archConfig.ndkTarget}" >>$out/nix-support/cc-cflags
+            sed -i 's/ -D__ANDROID_API__=[0-9]*//g' $out/nix-support/cc-cflags
+          '';
+        }));
+      })
+    ];
+  };
+  # Shipped in the APK beside libhatter.so, so they need 16 KB pages like it.
+  # Some Android 15 devices use them.
+  withBigPages = drv: drv.overrideAttrs (old: {
+    configureFlags = old.configureFlags ++ [ "LDFLAGS=-Wl,-z,max-page-size=16384" ];
+  });
+  androidGmp = withBigPages androidPkgs.gmp;
+  androidLibffi = withBigPages androidPkgs.libffi;
   # armv7a uses the LLVM backend (no NCG for 32-bit ARM).  Building profiled
   # libraries with the LLVM ARM backend triggers an llc crash in
   # ARMAsmPrinter::emitXXStructor (LLVM bug).  Disable profiling for armv7a.
   ghc = if androidArch == "armv7a"
-    then androidPkgs.haskellPackages.ghc.override { enableProfiledLibs = false; }
-    else androidPkgs.haskellPackages.ghc;
+    then (import ./ghc.nix androidPkgs).ghc.override { enableProfiledLibs = false; }
+    else (import ./ghc.nix androidPkgs).ghc;
   ghcCmd = "${ghc}/bin/${ghc.targetPrefix}ghc";
-  ghcPkgDir = "${ghc}/lib/${ghc.targetPrefix}ghc-${ghc.version}/lib/${archConfig.ghcPkgArch}-ghc-${ghc.version}";
 
   androidComposition = pkgs.androidenv.composeAndroidPackages {
     includeNDK = true;
+    ndkVersions = [ ndkVersion ];
   };
   ndk = "${androidComposition.ndk-bundle}/libexec/android-sdk/ndk/${androidComposition.ndk-bundle.version}";
   ndkCc = "${ndk}/toolchains/llvm/prebuilt/linux-x86_64/bin/${archConfig.ndkTarget}-clang";
@@ -66,12 +93,14 @@ let
     includeNDK = false;
   };
   androidSdk = apkComposition.androidsdk;
+  sdkRoot = "${androidSdk}/libexec/android-sdk";
+  androidLibFiles = map (l: pkgs.fetchurl { inherit (l) url sha256; }) (import ./android-libs.nix);
   buildTools = "${androidSdk}/libexec/android-sdk/build-tools/34.0.0";
   platform = "${androidSdk}/libexec/android-sdk/platforms/android-34";
 
   # --- Apple (iOS/watchOS) shared infrastructure ---
   applePkgs = import sources.nixpkgs {};
-  appleGhc = applePkgs.haskellPackages.ghc;
+  appleGhc = (import ./ghc.nix applePkgs).ghc;
 
   # Issue #216: Constrain instruction set to deviceCpu on device builds
   # to prevent ARMv8.4+ instructions (UDOT/SDOT) that crash on pre-A13.
@@ -117,7 +146,8 @@ let
     "dialog_bridge" "location_bridge" "auth_session_bridge"
     "platform_sign_in_bridge" "camera_bridge" "bottom_sheet_bridge"
     "http_bridge" "network_status_bridge" "animation_bridge"
-    "redraw_bridge" "files_dir" "device_info"
+    "redraw_bridge" "files_dir" "device_info" "notification_bridge"
+    "call_audio_bridge" "call_video_bridge" "picture_bridge"
   ];
 
   # Bridge headers shipped in output include/
@@ -126,6 +156,7 @@ let
     "BleBridge.h" "DialogBridge.h" "LocationBridge.h" "AuthSessionBridge.h"
     "PlatformSignInBridge.h" "CameraBridge.h" "BottomSheetBridge.h"
     "HttpBridge.h" "NetworkStatusBridge.h" "AnimationBridge.h" "RedrawBridge.h"
+    "NotificationBridge.h" "CallAudioBridge.h" "CallVideoBridge.h" "PictureBridge.h"
   ];
 
   # Android C files with identical NDK compile pattern (JNI_PACKAGE=me_jappie_hatter)
@@ -135,6 +166,8 @@ let
     "auth_session_android" "platform_sign_in_android" "camera_bridge_android"
     "bottom_sheet_android" "http_bridge_android" "network_status_android"
     "animation_bridge_android" "redraw_bridge_android"
+    "notification_bridge_android" "call_audio_android"
+    "call_video_android" "picture_bridge_android"
   ];
 
   # Haskell symbols kept alive via -u linker flags.
@@ -148,7 +181,7 @@ let
     "haskellOnBottomSheetResult" "haskellOnHttpResult"
     "haskellOnNetworkStatusChange" "haskellLogLocale"
   ];
-  androidOnlySymbols = [ "haskellOnUITextChange" ];
+  androidOnlySymbols = [ "haskellOnUITextChange" "haskellResetUI" "haskellOnBack" "haskellOnNotificationOpened" "haskellOnCallButton" "haskellOnLazyBind" "haskellOnFilePicked" "haskellOnPicturePicked" ];
   appleOnlySymbols = [ "haskellLogDeviceInfo" ];
 
   # -------------------------------------------------------------------------
@@ -156,10 +189,10 @@ let
   # -------------------------------------------------------------------------
 
   # NDK compile one C file with JNI_PACKAGE and standard includes
-  ndkCompileJni = hatterSrc: cName:
+  ndkCompileJni = hatterSrc: flags: cName:
     ''
       ${ndkCc} -c -fPIC \
-        -DJNI_PACKAGE=me_jappie_hatter \
+        -DJNI_PACKAGE=me_jappie_hatter ${flags} \
         -I${sysroot}/usr/include \
         -I$RTS_INCLUDE \
         -I${hatterSrc}/include \
@@ -340,6 +373,9 @@ open(sys.argv[1], "w").write(yml)
     };
 
 in {
+  inherit ghc;
+  # The packages the GHC is built with. Apps link C libraries from them.
+  inherit androidPkgs;
 
   # ---------------------------------------------------------------------------
   # mkAndroidLib: Cross-compile Haskell to shared .so for Android (aarch64/armv7a)
@@ -358,12 +394,15 @@ in {
     , extraGhcFlags ? []        # additional flags passed to cross-GHC
     , maxNodes ? 256            # static pool size (ignored when dynamicNodePool=true)
     , dynamicNodePool ? false   # use malloc/realloc instead of fixed array
+    , threadedRts ? false       # run forkIO threads between JNI callbacks too
+    , rtsOpts ? null            # RTS options, e.g. "-T" to keep GHC.Stats
     , soMaxSizeMB ? 200         # fail build if .so exceeds this (MB), catches whole-archive bloat
     }:
     let
       # Must match HatterActivity.java's System.loadLibrary("hatter").
       # Not configurable — any other name guarantees UnsatisfiedLinkError.
       soName = "libhatter.so";
+      rtsOptsFlag = if rtsOpts == null then "" else "-DHATTER_RTS_OPTS='\"${rtsOpts}\"'";
 
       jniPackageMacro = builtins.replaceStrings ["."] ["_"] javaPackageName;
 
@@ -381,7 +420,7 @@ in {
       src = hatterSrc + "/src";
 
       nativeBuildInputs = [ ghc ];
-      buildInputs = [ androidPkgs.libffi androidPkgs.gmp ];
+      buildInputs = [ androidLibffi androidGmp ];
 
       buildPhase = ''
         # Clean stale build artifacts from the source tree.
@@ -401,7 +440,7 @@ in {
         # Core library C files always use me_jappie_hatter because
         # native methods are declared on HatterActivity (the library's
         # own class), not the consumer's subclass.
-        ${builtins.concatStringsSep "\n" (map (ndkCompileJni hatterSrc) androidJniBridgeFiles)}
+        ${builtins.concatStringsSep "\n" (map (ndkCompileJni hatterSrc rtsOptsFlag) androidJniBridgeFiles)}
 
         ${ndkCc} -c -fPIC \
           ${if dynamicNodePool then "-DDYNAMIC_NODE_POOL"
@@ -446,7 +485,9 @@ in {
 
         # Step 3: Link shared library.
         # Discover boot library paths dynamically — hash suffixes vary.
-        GHC_PKG_DIR="${ghcPkgDir}"
+        # Under GHC's libdir, whose per-platform directory GHC 9.14 names with
+        # a hash suffix.
+        GHC_PKG_DIR="$GHC_LIBDIR"
 
         find_lib() {
           local result
@@ -462,7 +503,11 @@ in {
           echo "$result"
         }
 
+        ${if threadedRts then ''
+        RTS_LIB=$(find "$GHC_PKG_DIR" -name 'libHSrts-*_thr.a' | head -1)
+        '' else ''
         RTS_LIB=$(find_lib "rts")
+        ''}
         GHC_PRIM_LIB=$(find_lib "ghc-prim")
         GHC_BIGNUM_LIB=$(find_lib "ghc-bignum")
         GHC_INTERNAL_LIB=$(find_lib "ghc-internal")
@@ -504,11 +549,15 @@ in {
           Main.o \
           numa_stubs.o \
           run_main.o \
-          -optl-L${androidPkgs.gmp}/lib \
-          -optl-L${androidPkgs.libffi}/lib \
+          -optl-L${androidGmp}/lib \
+          -optl-L${androidLibffi}/lib \
+          -optl-L${ghc.iconv}/lib \
           -optl-lffi \
           -optl-lgmp \
+          -optl-liconv \
+          -optl-lcharset \
           -optl-llog \
+          -optl-landroid \
           -optl-Wl,-z,max-page-size=16384 \
           -optl-Wl,--gc-sections \
           ${builtins.concatStringsSep " \\\n          "
@@ -563,8 +612,16 @@ in {
         echo "Stripped: $((SO_BEFORE / 1048576)) MB -> $((SO_AFTER / 1048576)) MB"
 
         # Bundle runtime dependencies (not provided by Android)
-        cp ${androidPkgs.gmp}/lib/libgmp.so $out/lib/${archConfig.abiDir}/
-        cp ${androidPkgs.libffi}/lib/libffi.so $out/lib/${archConfig.abiDir}/
+        cp ${androidGmp}/lib/libgmp.so $out/lib/${archConfig.abiDir}/
+        cp ${androidLibffi}/lib/libffi.so $out/lib/${archConfig.abiDir}/
+
+        echo "Checking for 16 KB page alignment..."
+        for so in $out/lib/${archConfig.abiDir}/*.so; do
+          ${ndk}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -lW "$so" \
+            | awk -v so="$(basename "$so")" '
+                $1 == "LOAD" && strtonum($NF) < 16384 { print so ": LOAD aligned to " $NF; bad = 1 }
+                END { exit bad }'
+        done
       '';
     };
 
@@ -578,6 +635,10 @@ in {
     , baseJavaSrc ? null      # path to hatter's android/java/ for consumer APKs
     , apkName ? "app.apk"
     , name ? "app-apk"
+    , keystore ? null         # signs the APK with its key "debug", password
+                              # "android". If null, each build makes a new
+                              # one, which Android won't install over the last
+    , sign ? true             # false leaves the APK unsigned, to sign outside Nix
     }:
     let
       resolvedLibs =
@@ -590,6 +651,9 @@ in {
 
       src = androidSrc;
 
+      # For apksigner, to sign an unsigned APK.
+      passthru = { inherit androidSdk; };
+
       nativeBuildInputs = with pkgs; [
         jdk17_headless
         zip
@@ -599,55 +663,140 @@ in {
       buildPhase = ''
         export HOME=$TMPDIR
 
-        echo "=== Step 1: Compile resources with aapt2 ==="
+        echo "=== Step 1: Unpack the libraries ==="
+        # Their code goes in jars/, their compiled resources in libs/*/res.zip,
+        # and the packages their R classes are in in packages.
+        mkdir -p libs jars
+        packages=
+        n=0
+        for f in ${builtins.concatStringsSep " " androidLibFiles}; do
+          n=$((n + 1))
+          case $f in
+            *.jar) cp $f jars/$n.jar ;;
+            *.aar)
+              unzip -q $f -d libs/$n
+              if [ -f libs/$n/classes.jar ]; then cp libs/$n/classes.jar jars/$n.jar; fi
+              for j in libs/$n/libs/*.jar; do
+                if [ -f "$j" ]; then cp "$j" jars/$n-$(basename "$j"); fi
+              done
+              if [ -n "$(ls -A libs/$n/res 2>/dev/null)" ]; then
+                ${buildTools}/aapt2 compile --dir libs/$n/res -o libs/$n/res.zip
+                packages="$packages:$(sed -n 's/.*package="\([^"]*\)".*/\1/p' libs/$n/AndroidManifest.xml | head -1)"
+              fi
+              ;;
+          esac
+        done
+        classpath=${platform}/android.jar:$(echo jars/*.jar | tr ' ' :)
+
+        echo "=== Step 2: Compile resources with aapt2 ==="
         mkdir -p compiled_res
         ${buildTools}/aapt2 compile \
           --dir res \
           -o compiled_res/
 
-        echo "=== Step 2: Link resources with aapt2 ==="
+        echo "=== Step 3: Link resources with aapt2 ==="
         mkdir -p gen
+        # Each library and then the app overlay what came before, as in a
+        # Gradle build, so they may redefine a resource.
+        set -- libs/*/res.zip
+        base=$1
+        shift
+        overlays=
+        for r in "$@" compiled_res/*.flat; do overlays="$overlays -R $r"; done
         ${buildTools}/aapt2 link \
           -I ${platform}/android.jar \
           --manifest AndroidManifest.xml \
           --java gen \
+          --proguard resource-keep.pro \
+          --extra-packages "''${packages#:}" \
+          --auto-add-overlay \
           -o base.apk \
-          compiled_res/*.flat
+          $base $overlays
 
-        echo "=== Step 3: Compile Java sources ==="
+        echo "=== Step 4: Compile Java sources ==="
         mkdir -p classes
         find gen -name "*.java" -print
 
         javac \
           -source 11 -target 11 \
-          -classpath ${platform}/android.jar \
+          -encoding UTF-8 \
+          -classpath "$classpath" \
           -d classes \
           $(find gen -name '*.java') \
           $(find java -name '*.java') \
           ${if baseJavaSrc != null then "$(find ${baseJavaSrc} -name '*.java')" else ""}
 
-        echo "=== Step 4: Convert to DEX ==="
-        mkdir -p dex_out
-        ${buildTools}/d8 \
-          --min-api 26 \
-          --output dex_out \
-          $(find classes -name "*.class")
+        echo "=== Step 5: Check the APIs the Java code calls ==="
+        # A phone only finds out when it runs the code that it lacks an API.
+        # Lint checks every call against the manifest's minSdkVersion first.
+        {
+          echo '<project>'
+          echo '  <sdk dir="${sdkRoot}"/>'
+          echo "  <root dir=\"$PWD\"/>"
+          echo '  <module name="app" android="true" library="false" compile-sdk-version="34">'
+          echo '    <manifest file="AndroidManifest.xml"/>'
+          for f in $(find gen java -name '*.java') ${if baseJavaSrc != null then "$(find ${baseJavaSrc} -name '*.java')" else ""}; do
+            echo "    <src file=\"$f\"/>"
+          done
+          for j in $(echo "$classpath" | tr : ' '); do
+            echo "    <classpath jar=\"$j\"/>"
+          done
+          echo '  </module>'
+          echo '</project>'
+        } > lint-project.xml
+        # The build user has no home, and Java ignores $HOME.
+        ANDROID_HOME=${sdkRoot} JAVA_TOOL_OPTIONS="-Duser.home=$HOME" \
+          ${sdkRoot}/cmdline-tools/*/bin/lint \
+          --project lint-project.xml --sdk-home ${sdkRoot} \
+          --check NewApi --exitcode --text stdout
 
-        echo "=== Step 5: Build APK ==="
+        echo "=== Step 6: Convert to DEX ==="
+        mkdir -p dex_out
+        # R8 drops the library code the app doesn't use. Native code calls our
+        # classes and the widgets it makes, which R8 can't see.
+        {
+          for p in $(cd classes && find . -name '*.class' | xargs -n1 dirname | sort -u | sed 's|^\./||; s|/|.|g'); do
+            echo "-keep class $p.* { *; }"
+          done
+          echo '-keep class com.google.android.material.button.MaterialButton { <init>(android.content.Context); }'
+          echo '-keep class com.google.android.material.materialswitch.MaterialSwitch { <init>(android.content.Context); }'
+          echo '-dontobfuscate'
+          # The classes that layouts and the manifest name.
+          cat resource-keep.pro
+          # Compile-time annotations, and a class AndroidX only names.
+          echo '-dontwarn org.jetbrains.annotations.**'
+          echo '-dontwarn com.google.common.util.concurrent.ListenableFuture'
+          for r in libs/*/proguard.txt; do
+            if [ -f "$r" ]; then cat "$r"; fi
+          done
+        } > keep.pro
+        # Several APKs build at once on CI, where R8 left to itself takes
+        # 3.5 GB of the runner's 16; it needs a third of that.
+        R8_OPTS=-Xmx1g ${sdkRoot}/cmdline-tools/*/bin/r8 \
+          --release \
+          --min-api 26 \
+          --lib ${platform}/android.jar \
+          --pg-conf keep.pro \
+          --output dex_out \
+          $(find classes -name "*.class") jars/*.jar
+
+        echo "=== Step 7: Build APK ==="
         cp base.apk unsigned.apk
-        cd dex_out
-        zip -j ../unsigned.apk classes.dex
-        cd ..
+        zip -j unsigned.apk dex_out/*.dex
         ${builtins.concatStringsSep "\n" (map (sl: ''
         mkdir -p lib/${sl.abiDir}
         cp ${sl.lib}/lib/${sl.abiDir}/*.so lib/${sl.abiDir}/
         '') resolvedLibs)}
         zip -r unsigned.apk lib/
 
-        echo "=== Step 6: Zipalign ==="
+        echo "=== Step 8: Zipalign ==="
         ${buildTools}/zipalign -f 4 unsigned.apk aligned.apk
 
-        echo "=== Step 7: Sign APK ==="
+        ${if sign then ''
+        echo "=== Step 9: Sign APK ==="
+        ${if keystore != null then ''
+        cp ${keystore} debug.keystore
+        '' else ''
         keytool -genkeypair \
           -keystore debug.keystore \
           -storepass android \
@@ -657,6 +806,7 @@ in {
           -keysize 2048 \
           -validity 10000 \
           -dname "CN=Debug, OU=Debug, O=Debug, L=Debug, ST=Debug, C=US"
+        ''}
 
         ${buildTools}/apksigner sign \
           --ks debug.keystore \
@@ -665,6 +815,9 @@ in {
           --ks-key-alias debug \
           --out ${apkName} \
           aligned.apk
+        '' else ''
+        cp aligned.apk ${apkName}
+        ''}
       '';
 
       installPhase = ''

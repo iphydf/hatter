@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android auth session test: install auth session APK, launch, assert bridge initializes.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, AUTH_SESSION_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

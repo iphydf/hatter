@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android mapview test: install mapview APK, assert MapView placeholder renders.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, MAPVIEW_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

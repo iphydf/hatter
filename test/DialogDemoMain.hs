@@ -20,7 +20,7 @@ import Hatter
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
 import Hatter.Dialog (DialogAction(..), DialogConfig(..), DialogState(..), showDialog)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -67,16 +67,6 @@ main = do
 dialogDemoView :: Action -> Action -> IO Widget
 dialogDemoView onShowAlert onShowConfirm = pure $ column
   [ Text TextConfig { tcLabel = "Dialog Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Show Alert"
-      , bcAction     = onShowAlert
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
-  , Button ButtonConfig
-      { bcLabel      = "Show Confirm"
-      , bcAction     = onShowConfirm
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Show Alert" onShowAlert
+  , button "Show Confirm" onShowConfirm
   ]

@@ -24,6 +24,7 @@ import Hatter.Widget
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -58,10 +59,5 @@ main = do
 authSessionDemoView :: Action -> IO Widget
 authSessionDemoView onStartLogin = pure $ column
   [ Text TextConfig { tcLabel = "AuthSession Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Start Login"
-      , bcAction     = onStartLogin
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Start Login" onStartLogin
   ]

@@ -28,6 +28,7 @@ import Hatter.Widget
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -65,10 +66,5 @@ main = do
 cameraDemoView :: Action -> IO Widget
 cameraDemoView onCapturePhoto = pure $ column
   [ Text TextConfig { tcLabel = "Camera Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Capture Photo"
-      , bcAction     = onCapturePhoto
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Capture Photo" onCapturePhoto
   ]

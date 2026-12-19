@@ -2,7 +2,7 @@
 # retryable-crash.sh OUTPUT_FILE
 #
 # Classifies a detected Android app crash so the test harness (run_with_retry in
-# nix/emulator-all.nix) knows whether retrying is worthwhile. It is only called
+# nix/emulator.nix) knows whether retrying is worthwhile. It is only called
 # once a "^FATAL:" line has already been seen in OUTPUT_FILE, so a crash did
 # happen; this decides whether that crash is transient or deterministic.
 #

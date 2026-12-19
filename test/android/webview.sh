@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android webview test: install webview APK, assert WebView renders and page-load fires.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, WEBVIEW_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

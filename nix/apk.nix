@@ -10,10 +10,13 @@
 # The Darwin wrapper copies this repo into the VM and runs `nix-build
 # nix/apk.nix` there; inside the VM the host is Linux, so it takes the native
 # branch -- there is no recursion.
-{ sources ? import ../npins }:
-let
-  pkgs = import sources.nixpkgs { };
-in
-if pkgs.stdenv.isDarwin
-then import ./apk-darwin-vm.nix { inherit sources; }
+{ sources ? import ../npins
+  # Extra substituters and their keys for the macOS VM build.
+, extraSubstituters ? ""
+, extraPublicKeys ? ""
+}:
+# Decided without the project's nixpkgs, which no longer evaluates on Intel
+# Macs.
+if builtins.match ".*-darwin" builtins.currentSystem != null
+then import ./apk-darwin-vm.nix { inherit sources extraSubstituters extraPublicKeys; }
 else import ./apk-linux.nix { inherit sources; }

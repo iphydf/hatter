@@ -62,7 +62,7 @@ import Hatter.Ble
   , subscribeBleCharacteristic
   , requestBleMtu
   )
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 -- | Service served by the virtual test peripheral.
 demoServiceUuid :: BleServiceUuid
@@ -238,5 +238,4 @@ bleDemoView actions = pure $ column
 
 -- | A button for one labelled action.
 actionButton :: (Text, Action) -> Widget
-actionButton (label, action) = Button ButtonConfig
-  { bcLabel = label, bcAction = action, bcFontConfig = Nothing, bcTextColor = Nothing }
+actionButton (label, action) = button label action

@@ -27,6 +27,7 @@ import Hatter.Widget
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -67,10 +68,5 @@ httpDemoView :: Action -> IO Widget
 httpDemoView onSendRequest = do
   pure $ column
     [ Text TextConfig { tcLabel = "HTTP Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-    , Button ButtonConfig
-        { bcLabel = "Send Request"
-        , bcAction = onSendRequest
-        , bcFontConfig = Nothing
-        , bcTextColor = Nothing
-        }
+    , button "Send Request" onSendRequest
     ]
