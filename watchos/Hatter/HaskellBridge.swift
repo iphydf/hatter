@@ -39,10 +39,14 @@ class HaskellBridge {
         setDeviceScreenWidth(strdup(String(Int(bounds.width * scale))))
         setDeviceScreenHeight(strdup(String(Int(bounds.height * scale))))
 
+        // Set these up before main. The app can use them there.
+        hatter_register_absent(1 << UInt32(PERMISSION_STORAGE))
+        setup_watchos_ui_bridge()
+        setup_watchos_redraw_bridge()
+
         context = haskellRunMain()
         haskellLogLocale()
         haskellLogDeviceInfo()
-        setup_watchos_redraw_bridge(context)
     }
 
     /// Notify Haskell of a lifecycle event.
@@ -65,11 +69,6 @@ class HaskellBridge {
     static func onUITextChange(_ callbackId: Int32, _ text: String) {
         os_log("Text changed: callbackId=%d", log: bridgeLog, type: .info, callbackId)
         haskellOnUITextChange(context, callbackId, text)
-    }
-
-    /// Return the opaque Haskell context pointer (for passing to C bridge setup).
-    static func getContext() -> UnsafeMutableRawPointer? {
-        return context
     }
 
 }

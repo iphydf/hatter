@@ -9,17 +9,11 @@
 
 #import <Foundation/Foundation.h>
 #import <Network/Network.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "NetworkStatusBridge.h"
 
 #define LOG_TAG "NetworkStatusBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches network status change back to Haskell callback) */
-extern void haskellOnNetworkStatusChange(void *ctx, int connected, int transport);
+#include "LogIOS.h"
 
 /* ---- Global state ---- */
 static nw_path_monitor_t g_monitor = nil;
@@ -84,8 +78,6 @@ static void ios_network_status_stop_monitoring(void)
  */
 void setup_ios_network_status_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     network_status_register_impl(ios_network_status_start_monitoring,
                                   ios_network_status_stop_monitoring);
 

@@ -10,6 +10,7 @@ import Data.Text (pack)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -19,11 +20,13 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
-import Hatter.SecureStorage (SecureStorageState(..), secureStorageWrite, secureStorageRead)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.DatabaseKey (databaseKey)
+import Hatter.SecureStorage (SecureStorageState, secureStorageWrite, secureStorageRead)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
+  platformLog . ("Database key: " <>) . pack . show =<< databaseKey
   actionState <- newActionState
   ssRef <- newIORef (Nothing :: Maybe SecureStorageState)
   (onStoreToken, onReadToken) <- runActionM actionState $ do
@@ -42,7 +45,7 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef ssRef (Just (acSecureStorageState appCtx))
+  writeIORef ssRef (Just (userSecureStorageState (acUserState appCtx)))
   platformLog "SecureStorage demo app registered"
   pure ctxPtr
 
@@ -50,8 +53,6 @@ main = do
 secureStorageDemoView :: Action -> Action -> IO Widget
 secureStorageDemoView onStoreToken onReadToken = pure $ column
   [ Text TextConfig { tcLabel = "SecureStorage Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel = "Store Token", bcAction = onStoreToken, bcFontConfig = Nothing, bcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel = "Read Token", bcAction = onReadToken, bcFontConfig = Nothing, bcTextColor = Nothing }
+  , button "Store Token" onStoreToken
+  , button "Read Token" onReadToken
   ]

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Wraps a UIViewController whose view hierarchy is built by Haskell
-/// via the iOS UI bridge (UIBridgeIOS.m).
+/// via the iOS UI bridge (UIBridgeIOS.mm).
 struct HaskellUIView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
         let vc = UIViewController()
@@ -92,6 +92,7 @@ struct HaskellUIView: UIViewControllerRepresentable {
 struct ContentView: View {
     var body: some View {
         HaskellUIView()
-            .edgesIgnoringSafeArea(.all)
+            // The bridge makes room for the keyboard itself.
+            .ignoresSafeArea()
     }
 }

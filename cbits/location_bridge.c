@@ -8,12 +8,9 @@
  * cabal test can verify the callback path, and stop_updates is a no-op.
  */
 
+#include "Hatter.h"
 #include "LocationBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI export (dispatches location update back to Haskell callback) */
-extern void haskellOnLocationUpdate(void *ctx, double lat, double lon,
-                                     double alt, double acc);
 
 static void (*g_start_updates_impl)(void *) = NULL;
 static void (*g_stop_updates_impl)(void) = NULL;

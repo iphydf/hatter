@@ -2,7 +2,7 @@
 # watchOS network status test: install network-status app, launch,
 # verify app boots with network status code present without crashing.
 #
-# watchOS uses desktop stub behavior (dispatches connected WiFi).
+# Hatter has no network status on watchOS. Apps never hear about it.
 #
 # Required env vars (set by watchos-simulator-all.nix harness):
 #   SIM_UDID, BUNDLE_ID, LOG_SUBSYSTEM, NETWORK_STATUS_APP, WORK_DIR

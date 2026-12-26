@@ -60,9 +60,13 @@ int32_t ble_check_adapter(void);
 
 /* Start a BLE scan. Discovered devices are delivered via
  * haskellOnBleScanResult(). ctx is the opaque Haskell context.
- * service_uuid_filter: 128-bit service UUID string to filter
- * advertisements by, or NULL for an unfiltered scan. */
-void ble_start_scan(void *ctx, const char *service_uuid_filter);
+ * filters: NULL for an unfiltered scan, or a line for each filter:
+ *   service UUID
+ *   service-data UUID START
+ *   manufacturer-data ID START
+ * Devices only have to match one of them. START has the first bytes of the
+ * data in lower-case hex, and can be empty. */
+void ble_start_scan(void *ctx, const char *filters);
 
 /* Stop a running BLE scan. */
 void ble_stop_scan(void);

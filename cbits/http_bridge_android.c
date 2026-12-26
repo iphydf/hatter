@@ -12,18 +12,13 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include "Hatter.h"
 #include "HttpBridge.h"
 #include "JniBridge.h"
 
 #define LOG_TAG "HttpBridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnHttpResult(void *ctx, int32_t requestId,
-                                 int32_t resultCode, int32_t httpStatus,
-                                 const char *headers,
-                                 const char *body, int32_t bodyLen);
 
 /* ---- Global state (valid only on the UI thread) ---- */
 static JNIEnv  *g_env         = NULL;
@@ -78,9 +73,10 @@ void setup_android_http_bridge(JNIEnv *env, jobject activity, void *haskellCtx)
     g_env = env;
     g_haskell_ctx = haskellCtx;
 
-    if (!g_activity) {
-        g_activity = (*env)->NewGlobalRef(env, activity);
+    if (g_activity) {
+        (*env)->DeleteGlobalRef(env, g_activity);
     }
+    g_activity = (*env)->NewGlobalRef(env, activity);
 
     jclass actClass = (*env)->GetObjectClass(env, activity);
 
@@ -107,7 +103,6 @@ JNI_METHOD(onHttpResult)(JNIEnv *env, jobject thiz,
 {
     g_env = env;
     const char *cHeaders = NULL;
-    const char *cBody = NULL;
     int32_t bodyLen = 0;
 
     if (headers != NULL) {
@@ -118,7 +113,6 @@ JNI_METHOD(onHttpResult)(JNIEnv *env, jobject thiz,
     if (body != NULL) {
         bodyLen = (*env)->GetArrayLength(env, body);
         bodyBytes = (*env)->GetByteArrayElements(env, body, NULL);
-        cBody = (const char *)bodyBytes;
     }
 
     LOGI("onHttpResult(requestId=%d, resultCode=%d, httpStatus=%d, bodyLen=%d)",
@@ -126,7 +120,7 @@ JNI_METHOD(onHttpResult)(JNIEnv *env, jobject thiz,
 
     haskellOnHttpResult(g_haskell_ctx, (int32_t)requestId,
                          (int32_t)resultCode, (int32_t)httpStatus,
-                         cHeaders, cBody, bodyLen);
+                         cHeaders, (const uint8_t *)bodyBytes, bodyLen);
 
     if (cHeaders != NULL) {
         (*env)->ReleaseStringUTFChars(env, headers, cHeaders);

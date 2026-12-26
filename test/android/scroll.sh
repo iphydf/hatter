@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android scroll test: install scroll APK, assert ScrollView renders, swipe reveals button, tap it.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, SCROLL_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -40,6 +40,12 @@ else
     EXIT_CODE=1
 fi
 
+# Swipe the texts to the right. They don't have a tap handler.
+"$ADB" -s "$EMULATOR_SERIAL" shell input swipe 100 300 700 300
+wait_for_logcat "Swiped" 15 || true
+collect_logcat "scroll"
+assert_logcat "$LOGCAT_FILE" "Swiped" "a widget without a tap can be swiped"
+
 # Swipe up to reveal Reached Bottom button
 echo "=== Swipe up to reveal Reached Bottom ==="
 "$ADB" -s "$EMULATOR_SERIAL" shell input swipe 540 1500 540 500
@@ -67,6 +73,22 @@ if [ $scroll_dump2_ok -eq 1 ]; then
 else
     echo "FAIL: Could not dump view hierarchy after swipe"
     EXIT_CODE=1
+fi
+
+# Swipe and hold the button. It has no handlers for that, so we call those of
+# the column around it.
+tap_button "Reached Bottom" 400 300 || true
+wait_for_logcat "Bottom swiped" 15 || true
+tap_button "Reached Bottom" 0 1000 || true
+wait_for_logcat "Bottom held" 15 || true
+collect_logcat "scroll"
+assert_logcat "$LOGCAT_FILE" "Bottom swiped" "a swipe on a button goes to the widget around it"
+assert_logcat "$LOGCAT_FILE" "Bottom held" "a long press on a button goes to the widget around it"
+if grep -q "Click dispatched" "$LOGCAT_FILE"; then
+    echo "FAIL: a swipe or a long press tapped the button"
+    EXIT_CODE=1
+else
+    echo "PASS: neither of them taps the button"
 fi
 
 # Tap Reached Bottom button

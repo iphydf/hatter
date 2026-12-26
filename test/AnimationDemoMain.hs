@@ -25,10 +25,10 @@ import Hatter.AppContext (AppContext(..))
 import Hatter.Widget
   ( Widget(..)
   , TextConfig(..)
-  , ButtonConfig(..)
   , WidgetStyle(..)
   , defaultStyle
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -54,12 +54,7 @@ main = do
                   , tcFontConfig = Nothing
                   , tcTextColor = Nothing
                   }
-          , Button ButtonConfig
-              { bcLabel = "Toggle Padding"
-              , bcAction = toggleAction
-              , bcFontConfig = Nothing
-              , bcTextColor = Nothing
-              }
+          , button "Toggle Padding" toggleAction
           ]
       app = MobileApp
         { maContext     = loggingMobileContext

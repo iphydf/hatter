@@ -9,17 +9,11 @@
 
 #import <Foundation/Foundation.h>
 #import <QuartzCore/CADisplayLink.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "AnimationBridge.h"
 
 #define LOG_TAG "AnimationBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches animation frame back to Haskell) */
-extern void haskellOnAnimationFrame(void *ctx, double timestampMs);
+#include "LogIOS.h"
 
 /* ---- AnimationFrameHandler (CADisplayLink target) ---- */
 
@@ -80,8 +74,6 @@ static void ios_animation_stop_loop(void)
  */
 void setup_ios_animation_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     animation_register_impl(ios_animation_start_loop,
                              ios_animation_stop_loop);
 

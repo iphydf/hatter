@@ -10,25 +10,11 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "CameraBridge.h"
 
 #define LOG_TAG "CameraBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI exports (dispatches camera results back to Haskell callbacks) */
-extern void haskellOnCameraResult(void *ctx, int32_t requestId,
-                                    int32_t statusCode,
-                                    const uint8_t *imageData, int32_t imageDataLen,
-                                    int32_t width, int32_t height);
-extern void haskellOnVideoFrame(void *ctx, int32_t requestId,
-                                 const uint8_t *frameData, int32_t frameDataLen,
-                                 int32_t width, int32_t height);
-extern void haskellOnAudioChunk(void *ctx, int32_t requestId,
-                                 const uint8_t *audioData, int32_t audioDataLen);
+#include "LogIOS.h"
 
 /* ---- Camera delegate ---- */
 
@@ -77,12 +63,10 @@ extern void haskellOnAudioChunk(void *ctx, int32_t requestId,
 
     LOGI("Photo captured: %dx%d, %lu bytes",
          imgWidth, imgHeight, (unsigned long)[data length]);
-    const uint8_t *imgBytes = (const uint8_t *)[data bytes];
-    int32_t imgLen = (int32_t)[data length];
     dispatch_async(dispatch_get_main_queue(), ^{
         haskellOnCameraResult(self.haskellCtx, self.photoRequestId,
                                CAMERA_SUCCESS,
-                               imgBytes, imgLen, imgWidth, imgHeight);
+                               data.bytes, (int32_t)data.length, imgWidth, imgHeight);
     });
 }
 
@@ -120,14 +104,13 @@ extern void haskellOnAudioChunk(void *ctx, int32_t requestId,
         CMBlockBufferRef blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer);
         if (!blockBuffer) return;
 
-        size_t length = 0;
-        char *dataPointer = NULL;
-        OSStatus status = CMBlockBufferGetDataPointer(blockBuffer, 0, NULL, &length, &dataPointer);
-        if (status != noErr || !dataPointer) return;
+        /* The block runs after this method, when the buffer may be gone. */
+        NSMutableData *audio = [NSMutableData dataWithLength:CMBlockBufferGetDataLength(blockBuffer)];
+        if (CMBlockBufferCopyDataBytes(blockBuffer, 0, audio.length, audio.mutableBytes) != noErr) return;
 
         dispatch_async(dispatch_get_main_queue(), ^{
             haskellOnAudioChunk(self.haskellCtx, self.videoRequestId,
-                                 (const uint8_t *)dataPointer, (int32_t)length);
+                                 audio.bytes, (int32_t)audio.length);
         });
     }
 }
@@ -321,8 +304,6 @@ static void ios_camera_stop_video(void)
  */
 void setup_ios_camera_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     camera_register_impl(ios_camera_start_session,
                           ios_camera_stop_session,
                           ios_camera_capture_photo,

@@ -5,10 +5,10 @@
 # multiple children (including TextInput) on Android. Android's ScrollView
 # only accepts one direct child; the fix adds an inner LinearLayout wrapper.
 # Installs the app, waits for render, taps TextInput, then checks logcat for:
-#   - WindowManager errors (DeadObjectException, EXITING)
+#   - WindowManager errors (DeadObjectException)
 #   - App crashes / ANR
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, SCROLL_TEXTINPUT_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -61,29 +61,18 @@ if [ $tap_done -eq 0 ]; then
 fi
 sleep 2
 
-# Collect logcat again to capture any crash/exception
-collect_logcat "scroll_textinput"
-
-# Check for the DeadObjectException that was reported in prrrrrrrrr PR #39
-DEAD_OBJ=$(grep -c "DeadObjectException" "$LOGCAT_FILE" 2>/dev/null || echo "0")
-EXITING=$(grep -c "EXITING" "$LOGCAT_FILE" 2>/dev/null || echo "0")
-FATAL=$(grep -c "FATAL EXCEPTION" "$LOGCAT_FILE" 2>/dev/null || echo "0")
-
-if [ "$DEAD_OBJ" -gt 0 ]; then
-    echo "FAIL: DeadObjectException found in logcat ($DEAD_OBJ occurrences)"
-    grep "DeadObjectException" "$LOGCAT_FILE" | head -5
-    EXIT_CODE=1
-else
-    echo "PASS: No DeadObjectException in logcat"
-fi
-
-if [ "$FATAL" -gt 0 ]; then
-    echo "FAIL: FATAL EXCEPTION found in logcat"
-    grep -A3 "FATAL EXCEPTION" "$LOGCAT_FILE" | head -10
-    EXIT_CODE=1
-else
-    echo "PASS: No FATAL EXCEPTION in logcat"
-fi
+# Check for the DeadObjectException that was reported in prrrrrrrrr PR #39.
+# The log also has exceptions of other apps, so we only read the lines of our app.
+APP_PID=$("$ADB" -s "$EMULATOR_SERIAL" shell pidof "$PACKAGE" 2>/dev/null || true)
+"$ADB" -s "$EMULATOR_SERIAL" logcat -d --pid="${APP_PID:-0}" > "$LOGCAT_FILE" 2>&1 || true
+for EXCEPTION in "DeadObjectException" "FATAL EXCEPTION"; do
+    if grep -A3 "$EXCEPTION" "$LOGCAT_FILE"; then
+        echo "FAIL: $EXCEPTION in the log of the app"
+        EXIT_CODE=1
+    else
+        echo "PASS: No $EXCEPTION in the log of the app"
+    fi
+done
 
 # Dismiss keyboard and verify app is still alive
 echo "=== Pressing back to dismiss keyboard ==="

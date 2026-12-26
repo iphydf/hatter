@@ -33,7 +33,7 @@ static void watchos_request_redraw(void *ctx)
  * Set up the watchOS redraw bridge. Called from Swift during initialisation.
  * Registers callback with the platform-agnostic dispatcher.
  */
-void setup_watchos_redraw_bridge(void *haskellCtx)
+void setup_watchos_redraw_bridge(void)
 {
     redraw_register_impl(watchos_request_redraw);
 

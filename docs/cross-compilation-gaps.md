@@ -42,9 +42,9 @@ The hatter project uses **~20 distinct workarounds** in its Nix build system to 
 
 ### 5. FFI Exports Silently Dropped by Linker
 
-**The hack:** Nix passes `-Wl,-u,haskellRunMain -Wl,-u,haskellOnLifecycle ...` for every single FFI export symbol -- 9 symbols manually listed.
+**The hack:** Nix links hatter itself with `--whole-archive` on Android. The linker then keeps every FFI export symbol.
 
-**The problem:** GHC's `foreign export ccall` produces C-callable symbols, but the linker sees no references to them (they're called from JNI/ObjC at runtime, not from Haskell). The linker garbage-collects them as "unreferenced." Every new FFI export requires updating the Nix build with another `-Wl,-u` flag.
+**The problem:** GHC's `foreign export ccall` produces C-callable symbols, but the linker sees no references to them (they're called from JNI/ObjC at runtime, not from Haskell). The linker garbage-collects them as "unreferenced."
 
 **What cabal needs:** Automatic detection and preservation of `foreign export` symbols. When building a `foreign-library`, cabal/GHC should emit a linker script or use `--export-dynamic` to keep all FFI exports alive.
 
@@ -62,7 +62,7 @@ The hatter project uses **~20 distinct workarounds** in its Nix build system to 
 
 | Hack | What It Does | Root Cause |
 |------|-------------|------------|
-| Source copy to writable dir | Copies all `.hs`/`.c` files out of Nix store | GHC writes `_stub.h` next to sources; read-only stores break this |
+| Source copy to writable dir | Copies the app's `.hs` files and `run_main.c` out of Nix store | GHC writes `_stub.h` next to sources; read-only stores break this |
 | NUMA stubs (`numa_stubs.c`) | Provides fake `numa_available()` etc. | GHC RTS references libnuma; Android lacks it |
 | Android libc stubs (`android_stubs.c`) | Stubs for `__svfscanf`, `__vfwscanf` | GHC RTS references GNU libc symbols absent from bionic |
 | `run_main.c` wrapper | Calls `rts_evalLazyIO(ZCMain_main_closure)` | No standard C entry point for Haskell `main` in shared lib mode |
@@ -118,7 +118,7 @@ Uses **plain nixpkgs** (not haskell.nix) with `pkgsCross.aarch64-android-prebuil
 
 1. **`foreign-library standalone` on all platforms** -- eliminates the entire `--whole-archive` / `libtool -static` / boot library discovery machinery (~40% of Nix build code)
 2. **Build/host tool distinction in cabal** -- eliminates `Setup.hs` problem and `hsc2hs` propagation hacks
-3. **FFI export preservation** -- eliminates manual `-Wl,-u` symbol lists
+3. **FFI export preservation** -- eliminates `--whole-archive` for hatter
 4. **GHC iOS/watchOS platform tags** -- eliminates mac2ios/mac2watchos binary patchers
 5. **GHC `--without-numa` for mobile targets** -- eliminates NUMA/libc stubs
 6. **`cabal plan --to-json`** -- eliminates cabal2nix spy derivation for dependency resolution

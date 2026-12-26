@@ -8,7 +8,8 @@
 module Main where
 
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Text (Text, pack, unpack)
+import Data.Text (Text)
+import Data.Text qualified as Text
 import Foreign.Ptr (Ptr)
 import Hatter
   ( startMobileApp, platformLog, loggingMobileContext
@@ -16,7 +17,7 @@ import Hatter
   )
 import Hatter.AppContext (AppContext)
 import Hatter.Widget
-  ( InputType(..), TextConfig(..), TextInputConfig(..), Widget(..), column
+  ( InputType(..), TextConfig(..), TextInputConfig(..), Widget(..), column, text
   )
 
 main :: IO (Ptr AppContext)
@@ -24,28 +25,35 @@ main = do
   platformLog "TextInputReRender demo app registered"
   actionState <- newActionState
   typedRef <- newIORef ("" :: Text)
-  onChange <- runActionM actionState $
-    createOnChange (\newText -> writeIORef typedRef newText)
+  -- We need two handlers because we want to change the handler with each letter.
+  onChanges <- runActionM actionState $
+    (,) <$> createOnChange (writeIORef typedRef) <*> createOnChange (writeIORef typedRef)
   startMobileApp MobileApp
     { maContext     = loggingMobileContext
-    , maView        = \_userState -> textInputReRenderView typedRef onChange
+    , maView        = \_userState -> textInputReRenderView typedRef onChanges
     , maActionState = actionState
     }
 
 -- | A TextInput paired with a Text that mirrors the typed value.
 -- The Text label should update on every keystroke if OnChange
 -- triggers a re-render.
-textInputReRenderView :: IORef Text -> OnChange -> IO Widget
-textInputReRenderView typedRef onChange = do
+--
+-- Another Text comes in above the TextInput after a few letters. The user can
+-- only type the others if the TextInput keeps the focus.
+textInputReRenderView :: IORef Text -> (OnChange, OnChange) -> IO Widget
+textInputReRenderView typedRef onChanges = do
   typed <- readIORef typedRef
   let displayLabel = "Typed: " <> typed
   platformLog ("view rebuilt: " <> displayLabel)
-  pure $ column
+  pure $ column $
+    [ text "Keep typing" | Text.length typed > 2 ]
+    <>
     [ TextInput TextInputConfig
         { tiInputType  = InputText
+        , tiLabel      = ""
         , tiHint       = "type here"
         , tiValue      = typed
-        , tiOnChange   = onChange
+        , tiOnChange   = (if even (Text.length typed) then fst else snd) onChanges
         , tiFontConfig = Nothing
         , tiTextColor  = Nothing
         , tiAutoFocus  = True

@@ -14,7 +14,7 @@
 #   5. Particles animated FROM origin: setNumProp translateX=0.0 in logcat
 #   6. Particles animated TO final positions: setNumProp translateX=120.0 etc.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, CONFETTI_REPRO_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

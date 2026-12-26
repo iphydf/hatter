@@ -11,11 +11,9 @@
  * rather than stored as a global, allowing multiple contexts to coexist.
  */
 
+#include "Hatter.h"
 #include "DialogBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI export (called from desktop stub to dispatch result back) */
-extern void haskellOnDialogResult(void *ctx, int32_t requestId, int32_t actionCode);
 
 static void (*g_show_impl)(void *, int32_t, const char *, const char *,
                            const char *, const char *, const char *) = NULL;

@@ -24,7 +24,7 @@ extern void    watchos_set_str_prop(int32_t nodeId, int32_t propId, const char *
 extern void    watchos_set_num_prop(int32_t nodeId, int32_t propId, double value);
 extern void    watchos_set_image_data(int32_t nodeId, const uint8_t *data, int32_t length);
 extern void    watchos_set_handler(int32_t nodeId, int32_t eventType, int32_t callbackId);
-extern void    watchos_add_child(int32_t parentId, int32_t childId);
+extern void    watchos_add_child(int32_t parentId, int32_t childId, int32_t index);
 extern void    watchos_remove_child(int32_t parentId, int32_t childId);
 extern void    watchos_destroy_node(int32_t nodeId);
 extern void    watchos_set_root(int32_t nodeId);
@@ -71,12 +71,10 @@ static UIBridgeCallbacks g_watchos_callbacks = {
 };
 
 /*
- * Set up the watchOS UI bridge. Called from Swift before haskellRenderUI.
+ * Set up the watchOS UI bridge. Called from Swift before haskellRunMain.
  * Registers callbacks with the platform-agnostic dispatcher.
- *
- * haskellCtx: opaque Haskell context pointer
  */
-void setup_watchos_ui_bridge(void *haskellCtx)
+void setup_watchos_ui_bridge(void)
 {
     ui_register_callbacks(&g_watchos_callbacks);
 

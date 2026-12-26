@@ -13,34 +13,38 @@ module Hatter.Animation
   , ActiveTween(..)
   , newAnimationState
   , registerTween
+  , animate
+  , cancelTween
   , dispatchAnimationFrame
+  , endAnimations
   , bracketKeyframes
-  , interpolateDouble
-  , interpolateStyle
   -- Re-exported for tests
   , stopLoop
   )
 where
 
+import Control.Monad (unless, when)
 import Data.Fixed (Fixed, E6)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
 import Data.Int (Int32)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (sortBy)
-import Data.Ord (comparing)
+import Data.List (sortOn)
+import Data.Maybe (isJust)
 import Data.Time.Clock (NominalDiffTime)
 import Foreign.Ptr (Ptr)
 import Unwitch.Convert.Int32 qualified as Int32
+import Hatter.Requests (Context)
+import Hatter.Style (NodeStyle(..), setFrameStyle)
 import Hatter.Widget
-  ( Color
+  ( AnimatedConfig(..)
   , Keyframe(..)
+  , Widget
   , WidgetStyle(..)
-  , colorToHex
-  , interpolateColor
+  , defaultStyle
+  , lerpStyle
   , unKeyframeAt
   )
-import Hatter.UIBridge qualified as Bridge
 
 -- | A single active tween, animating one native node through keyframes.
 data ActiveTween = ActiveTween
@@ -48,8 +52,8 @@ data ActiveTween = ActiveTween
     -- ^ Timestamp (ms) of the first frame; set lazily on first dispatch.
   , atKeyframes  :: [Keyframe]
     -- ^ Keyframes sorted by 'kfAt'.
-  , atNodeId     :: Int32
-    -- ^ Native node ID to apply interpolated properties to.
+  , atStyle      :: NodeStyle
+    -- ^ The style of the native node to apply interpolated properties to.
   , atDuration   :: NominalDiffTime
     -- ^ Total duration.
   }
@@ -60,47 +64,60 @@ data AnimationState = AnimationState
     -- ^ Active tweens, keyed by native node ID.
   , ansLoopActive :: IORef Bool
     -- ^ Whether the platform frame loop is currently running.
-  , ansContextPtr :: IORef (Ptr ())
-    -- ^ Haskell context pointer, written by AppContext initialisation.
+  , ansContext    :: Context
   }
 
 -- | Create a fresh 'AnimationState' with no active tweens.
-newAnimationState :: IO AnimationState
-newAnimationState = do
+newAnimationState :: Context -> IO AnimationState
+newAnimationState app = do
   tweens     <- newIORef IntMap.empty
   loopActive <- newIORef False
-  ctxPtr     <- newIORef (error "AnimationState: context pointer not set")
   pure AnimationState
     { ansTweens     = tweens
     , ansLoopActive = loopActive
-    , ansContextPtr = ctxPtr
+    , ansContext    = app
     }
+
+-- | Show the animation of a node. We start over if the animated widget changed.
+-- Otherwise, the animation goes on. The node keeps the last keyframe.
+animate :: AnimationState -> NodeStyle -> Maybe (AnimatedConfig, Widget) -> Maybe (AnimatedConfig, Widget) -> IO ()
+animate animState style old new
+  | fmap snd old /= fmap snd new = do
+      setProgress tween 0
+      if length (atKeyframes tween) >= 2
+        then registerTween animState tween
+        else cancelTween animState (nsNode style)
+  | isJust new = do
+      playing <- IntMap.member (Int32.toInt (nsNode style)) <$> readIORef (ansTweens animState)
+      unless playing $ setProgress tween 1
+  | otherwise = pure ()
+  where
+    tween = ActiveTween
+      { atStartTime  = Nothing
+      , atKeyframes  = sortOn kfAt (foldMap (anKeyframes . fst) new)
+      , atStyle      = style
+      , atDuration   = maybe 0 (anDuration . fst) new
+      }
 
 -- | Register a tween with keyframes for a native node.
 -- If a tween already exists for this node ID, it is replaced.
 -- Starts the platform frame loop if not already running.
-registerTween :: AnimationState -> Int32 -> [Keyframe] -> NominalDiffTime -> IO ()
-registerTween animState nodeId keyframes duration = do
-  let sortedKeyframes = sortBy (comparing kfAt) keyframes
-      tween = ActiveTween
-        { atStartTime  = Nothing
-        , atKeyframes  = sortedKeyframes
-        , atNodeId     = nodeId
-        , atDuration   = duration
-        }
-  modifyIORef' (ansTweens animState) (IntMap.insert (Int32.toInt nodeId) tween)
+registerTween :: AnimationState -> ActiveTween -> IO ()
+registerTween animState tween = do
+  modifyIORef' (ansTweens animState) (IntMap.insert (Int32.toInt (nsNode (atStyle tween))) tween)
   ensureLoopStarted animState
+
+-- | Stop the animation of a node.
+cancelTween :: AnimationState -> Int32 -> IO ()
+cancelTween animState nodeId = modifyIORef' (ansTweens animState) (IntMap.delete (Int32.toInt nodeId))
 
 -- | Start the platform animation loop if not already active.
 ensureLoopStarted :: AnimationState -> IO ()
 ensureLoopStarted animState = do
   active <- readIORef (ansLoopActive animState)
-  if active
-    then pure ()
-    else do
-      writeIORef (ansLoopActive animState) True
-      ctxPtr <- readIORef (ansContextPtr animState)
-      c_animationStartLoop ctxPtr
+  unless active $ do
+    writeIORef (ansLoopActive animState) True
+    c_animationStartLoop =<< readIORef (ansContext animState)
 
 -- | Stop the platform animation loop.
 stopLoop :: AnimationState -> IO ()
@@ -122,9 +139,15 @@ dispatchAnimationFrame animState timestampMs = do
       remaining <- IntMap.traverseWithKey (processTween timestampMs) tweens
       let activeTweens = IntMap.mapMaybe id remaining
       writeIORef (ansTweens animState) activeTweens
-      if IntMap.null activeTweens
-        then stopLoop animState
-        else pure ()
+      when (IntMap.null activeTweens) $ stopLoop animState
+
+-- | Show the last keyframe of each active tween and remove all tweens.
+endAnimations :: AnimationState -> IO ()
+endAnimations animState = do
+  tweens <- readIORef (ansTweens animState)
+  mapM_ (`setProgress` 1) tweens
+  writeIORef (ansTweens animState) IntMap.empty
+  stopLoop animState
 
 -- | Process a single tween for the current frame.
 -- Returns 'Nothing' if the tween is complete, 'Just tween' if still active.
@@ -139,9 +162,7 @@ processTween timestampMs _key tween = do
       rawProgress = if durationMs <= 0
                     then 1.0
                     else min 1.0 (elapsed / durationMs)
-  interpolateKeyframeAndApply (atNodeId updatedTween)
-                              (atKeyframes updatedTween)
-                              rawProgress
+  setProgress updatedTween rawProgress
   if rawProgress >= 1.0
     then pure Nothing
     else pure (Just updatedTween)
@@ -151,7 +172,7 @@ processTween timestampMs _key tween = do
 --
 -- Returns @(fromStyle, toStyle, segmentProgress)@.
 bracketKeyframes :: [Keyframe] -> Double -> (WidgetStyle, WidgetStyle, Double)
-bracketKeyframes [] _progress = (defaultStyleEmpty, defaultStyleEmpty, 0.0)
+bracketKeyframes [] _progress = (defaultStyle, defaultStyle, 0.0)
 bracketKeyframes [single] _progress = (kfStyle single, kfStyle single, 0.0)
 bracketKeyframes sortedKeyframes progress =
   let progressFixed = realToFrac progress :: Fixed E6
@@ -177,72 +198,14 @@ bracketKeyframes sortedKeyframes progress =
           in (kfStyle fromKf, kfStyle toKf, segProgress)
       | otherwise = findBracket (toKf : rest) progressVal
     findBracket [singleKf] _progressVal = (kfStyle singleKf, kfStyle singleKf, 0.0)
-    findBracket [] _progressVal = (defaultStyleEmpty, defaultStyleEmpty, 0.0)
+    findBracket [] _progressVal = (defaultStyle, defaultStyle, 0.0)
 
--- | Empty style used as fallback for empty keyframe lists.
-defaultStyleEmpty :: WidgetStyle
-defaultStyleEmpty = WidgetStyle
-  { wsPadding          = Nothing
-  , wsTextAlign        = Nothing
-  , wsBackgroundColor  = Nothing
-  , wsTranslateX       = Nothing
-  , wsTranslateY       = Nothing
-  , wsWidth            = Nothing
-  , wsTouchPassthrough = Nothing
-  }
-
--- | Linearly interpolate between two 'Double' values.
-interpolateDouble :: Double -> Double -> Double -> Double
-interpolateDouble from to progress = from + (to - from) * progress
 
 -- | Interpolate keyframes and apply the result to the native node.
-interpolateKeyframeAndApply :: Int32 -> [Keyframe] -> Double -> IO ()
-interpolateKeyframeAndApply nodeId keyframes progress = do
-  let (fromStyle, toStyle, segmentProgress) = bracketKeyframes keyframes progress
-  interpolateStyle nodeId fromStyle toStyle segmentProgress
-
--- | Interpolate 'WidgetStyle' properties and apply them to a native node.
---
--- For each style field, the behaviour depends on the (from, to) pair:
---
---   * @(Just, Just)@: interpolate between the two values.
---   * @(Nothing, Just)@: snap to the target immediately (no 'from' to lerp from).
---   * @(Just, Nothing)@ or @(Nothing, Nothing)@: do nothing — leave native value as-is.
-interpolateStyle :: Int32 -> WidgetStyle -> WidgetStyle -> Double -> IO ()
-interpolateStyle nodeId fromStyle toStyle progress = do
-  lerpNumProp Bridge.PropPadding
-    (wsPadding fromStyle) (wsPadding toStyle)
-  lerpColorProp Bridge.PropBgColor
-    (wsBackgroundColor fromStyle) (wsBackgroundColor toStyle)
-  lerpNumProp Bridge.PropTranslateX
-    (wsTranslateX fromStyle) (wsTranslateX toStyle)
-  lerpNumProp Bridge.PropTranslateY
-    (wsTranslateY fromStyle) (wsTranslateY toStyle)
-  lerpNumProp Bridge.PropWidth
-    (wsWidth fromStyle) (wsWidth toStyle)
-  -- TouchPassthrough is boolean — snaps to target, no interpolation.
-  case wsTouchPassthrough toStyle of
-    Just enabled ->
-      Bridge.setNumProp nodeId Bridge.PropTouchPassthrough
-        (if enabled then 1.0 else 0.0)
-    Nothing -> pure ()
-  where
-    -- | Interpolate a numeric property and apply it to the native node.
-    lerpNumProp :: Bridge.PropId -> Maybe Double -> Maybe Double -> IO ()
-    lerpNumProp prop (Just fromVal) (Just toVal) =
-      Bridge.setNumProp nodeId prop (interpolateDouble fromVal toVal progress)
-    lerpNumProp prop Nothing (Just toVal) =
-      Bridge.setNumProp nodeId prop toVal
-    lerpNumProp _prop _ Nothing = pure ()
-
-    -- | Interpolate a color property and apply it as a hex string.
-    lerpColorProp :: Bridge.PropId -> Maybe Color -> Maybe Color -> IO ()
-    lerpColorProp prop (Just fromColor) (Just toColor) =
-      Bridge.setStrProp nodeId prop
-        (colorToHex (interpolateColor fromColor toColor progress))
-    lerpColorProp prop Nothing (Just toColor) =
-      Bridge.setStrProp nodeId prop (colorToHex toColor)
-    lerpColorProp _prop _ Nothing = pure ()
+setProgress :: ActiveTween -> Double -> IO ()
+setProgress tween progress = do
+  let (fromStyle, toStyle, segmentProgress) = bracketKeyframes (atKeyframes tween) progress
+  setFrameStyle (atStyle tween) (lerpStyle segmentProgress fromStyle toStyle)
 
 -- | FFI imports for the C animation bridge.
 foreign import ccall "animation_start_loop" c_animationStartLoop :: Ptr () -> IO ()

@@ -10,7 +10,7 @@
 # so that the diff engine calls replaceNode. On Android, destroy_node frees
 # the JNI ref without removing the View from its parent, leaving orphans.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, SCROLLVIEW_SWITCH_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

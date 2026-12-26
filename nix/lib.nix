@@ -1,29 +1,28 @@
 # Reusable builder functions for hatter based projects.
 #
-# Returns an attrset of 6 builder functions:
+# Returns an attrset of 6 builder functions, and the packages and GHC for Android:
 #   mkAndroidLib       — cross-compile Haskell to .so for Android (aarch64 or armv7a)
 #   mkApk              — package .so + Java + resources into signed APK
 #   mkIOSLib           — compile Haskell to .a for iOS (device or simulator)
 #   mkSimulatorApp     — stage iOS sources + pre-built library for xcodebuild
 #   mkWatchOSLib       — compile Haskell to .a for watchOS (device or simulator)
 #   mkWatchOSSimulatorApp — stage watchOS sources + pre-built library for xcodebuild
+#   androidPkgs        — nixpkgs for androidArch, with the C libraries that apps link
+#   ghc                — the cross GHC for androidArch, which we keep in a Nix cache
 #
-# Usage:
-#   let lib = import ./lib.nix { sources = import ../npins; };
-#   in lib.mkAndroidLib { hatterSrc = ../.; mainModule = ../test/ScrollDemoMain.hs; }
+# android.nix, ios.nix and watchos.nix show how to call them.
 { sources, androidArch ? "aarch64", deviceCpu ? null }:
 let
+  androidApi = "26";
   archConfig = {
     aarch64 = {
       crossAttr = "aarch64-android-prebuilt";
-      ndkTarget = "aarch64-linux-android26";
-      ghcPkgArch = "aarch64-linux";
+      ndkTarget = "aarch64-linux-android${androidApi}";
       abiDir = "arm64-v8a";
     };
     armv7a = {
       crossAttr = "armv7a-android-prebuilt";
-      ndkTarget = "armv7a-linux-androideabi26";
-      ghcPkgArch = "armv7-linux";
+      ndkTarget = "armv7a-linux-androideabi${androidApi}";
       abiDir = "armeabi-v7a";
     };
   }.${androidArch};
@@ -42,18 +41,40 @@ let
   };
 
   # --- Android cross-compilation infrastructure ---
-  androidPkgs = pkgs.pkgsCross.${archConfig.crossAttr};
-  # armv7a uses the LLVM backend (no NCG for 32-bit ARM).  Building profiled
-  # libraries with the LLVM ARM backend triggers an llc crash in
-  # ARMAsmPrinter::emitXXStructor (LLVM bug).  Disable profiling for armv7a.
-  ghc = if androidArch == "armv7a"
-    then androidPkgs.haskellPackages.ghc.override { enableProfiledLibs = false; }
-    else androidPkgs.haskellPackages.ghc;
+  ndkVersion = "30.0.16248370";
+  androidPkgs = import nixpkgsSrc {
+    crossSystem = pkgs.lib.systems.examples.${archConfig.crossAttr} // {
+      androidSdkVersion = androidApi;
+      androidNdkVersion = builtins.head (pkgs.lib.splitString "." ndkVersion);
+    };
+    config.allowUnfree = true;
+    config.android_sdk.accept_license = true;
+    # nixpkgs leaves the API level out of -target. Its own __ANDROID_API__ then
+    # warns, and libtool thinks -fPIC doesn't work.
+    crossOverlays = [
+      (final: prev: {
+        stdenv = prev.overrideCC prev.stdenv (prev.stdenv.cc.override (old: {
+          extraBuildCommands = (old.extraBuildCommands or "") + ''
+            echo "-target ${archConfig.ndkTarget}" >>$out/nix-support/cc-cflags
+            sed -i 's/ -D__ANDROID_API__=[0-9]*//g' $out/nix-support/cc-cflags
+          '';
+        }));
+      })
+    ];
+  };
+  # Shipped in the APK beside libhatter.so, so they need 16 KB pages like it.
+  # Some Android 15 devices use them.
+  withBigPages = drv: drv.overrideAttrs (old: {
+    configureFlags = old.configureFlags ++ [ "LDFLAGS=-Wl,-z,max-page-size=16384" ];
+  });
+  androidGmp = withBigPages androidPkgs.gmp;
+  androidLibffi = withBigPages androidPkgs.libffi;
+  ghc = (import ./ghc.nix androidPkgs).ghc;
   ghcCmd = "${ghc}/bin/${ghc.targetPrefix}ghc";
-  ghcPkgDir = "${ghc}/lib/${ghc.targetPrefix}ghc-${ghc.version}/lib/${archConfig.ghcPkgArch}-ghc-${ghc.version}";
 
   androidComposition = pkgs.androidenv.composeAndroidPackages {
     includeNDK = true;
+    ndkVersions = [ ndkVersion ];
   };
   ndk = "${androidComposition.ndk-bundle}/libexec/android-sdk/ndk/${androidComposition.ndk-bundle.version}";
   ndkCc = "${ndk}/toolchains/llvm/prebuilt/linux-x86_64/bin/${archConfig.ndkTarget}-clang";
@@ -61,17 +82,23 @@ let
 
   # --- APK toolchain ---
   apkComposition = pkgs.androidenv.composeAndroidPackages {
-    buildToolsVersions = [ "34.0.0" ];
-    platformVersions = [ "34" ];
+    buildToolsVersions = [ "36.0.0" ];
+    platformVersions = [ "36" ];
     includeNDK = false;
   };
   androidSdk = apkComposition.androidsdk;
-  buildTools = "${androidSdk}/libexec/android-sdk/build-tools/34.0.0";
-  platform = "${androidSdk}/libexec/android-sdk/platforms/android-34";
+  sdkRoot = "${androidSdk}/libexec/android-sdk";
+  # In the order of the list, because later resources replace earlier ones.
+  androidLibs = pkgs.linkFarm "android-libs" (pkgs.lib.imap1 (i: l: {
+    name = "${pkgs.lib.fixedWidthNumber 3 i}-${baseNameOf l.url}";
+    path = pkgs.fetchurl { inherit (l) url sha256; };
+  }) (import ./android-libs.nix));
+  buildTools = "${androidSdk}/libexec/android-sdk/build-tools/36.0.0";
+  platform = "${androidSdk}/libexec/android-sdk/platforms/android-36";
 
   # --- Apple (iOS/watchOS) shared infrastructure ---
   applePkgs = import sources.nixpkgs {};
-  appleGhc = applePkgs.haskellPackages.ghc;
+  appleGhc = (import ./ghc.nix applePkgs).ghc;
 
   # Issue #216: Constrain instruction set to deviceCpu on device builds
   # to prevent ARMv8.4+ instructions (UDOT/SDOT) that crash on pre-A13.
@@ -99,98 +126,27 @@ let
   } else {}));
 
   # -------------------------------------------------------------------------
-  # Shared data lists — single source of truth for modules, sources, headers
+  # Internal: mkAndroidCode compiles the Java code and resources of an app.
+  #
+  # R8 needs minutes for this, so we build it once for all APKs with the same
+  # sources.
   # -------------------------------------------------------------------------
-
-  # Haskell source modules copied for Apple static builds
-  hatterModules = [
-    "Types" "Lifecycle" "Widget" "UIBridge" "Render" "Locale" "I18n"
-    "Permission" "SecureStorage" "Ble" "Dialog" "Location" "AuthSession"
-    "PlatformSignIn" "Camera" "BottomSheet" "Http" "NetworkStatus"
-    "AppContext" "Animation" "FilesDir" "DeviceInfo"
-  ];
-
-  # C source files for Apple static builds
-  appleCbitsSources = [
-    "platform_log" "ui_bridge" "run_main" "locale"
-    "permission_bridge" "secure_storage_bridge" "ble_bridge"
-    "dialog_bridge" "location_bridge" "auth_session_bridge"
-    "platform_sign_in_bridge" "camera_bridge" "bottom_sheet_bridge"
-    "http_bridge" "network_status_bridge" "animation_bridge"
-    "redraw_bridge" "files_dir" "device_info"
-  ];
-
-  # Bridge headers shipped in output include/
-  bridgeHeaders = [
-    "Hatter.h" "UIBridge.h" "PermissionBridge.h" "SecureStorageBridge.h"
-    "BleBridge.h" "DialogBridge.h" "LocationBridge.h" "AuthSessionBridge.h"
-    "PlatformSignInBridge.h" "CameraBridge.h" "BottomSheetBridge.h"
-    "HttpBridge.h" "NetworkStatusBridge.h" "AnimationBridge.h" "RedrawBridge.h"
-  ];
-
-  # Android C files with identical NDK compile pattern (JNI_PACKAGE=me_jappie_hatter)
-  androidJniBridgeFiles = [
-    "jni_bridge" "permission_bridge_android" "secure_storage_android"
-    "ble_bridge_android" "dialog_bridge_android" "location_bridge_android"
-    "auth_session_android" "platform_sign_in_android" "camera_bridge_android"
-    "bottom_sheet_android" "http_bridge_android" "network_status_android"
-    "animation_bridge_android" "redraw_bridge_android"
-  ];
-
-  # Haskell symbols kept alive via -u linker flags.
-  # Android uses bare names; Apple prefixes with _.
-  commonExportedSymbols = [
-    "haskellRunMain" "haskellOnLifecycle" "haskellRenderUI" "haskellOnUIEvent"
-    "haskellOnPermissionResult" "haskellOnSecureStorageResult"
-    "haskellOnBleScanResult" "haskellOnDialogResult" "haskellOnLocationUpdate"
-    "haskellOnAuthSessionResult" "haskellOnPlatformSignInResult"
-    "haskellOnCameraResult" "haskellOnVideoFrame" "haskellOnAudioChunk"
-    "haskellOnBottomSheetResult" "haskellOnHttpResult"
-    "haskellOnNetworkStatusChange" "haskellLogLocale"
-  ];
-  androidOnlySymbols = [ "haskellOnUITextChange" ];
-  appleOnlySymbols = [ "haskellLogDeviceInfo" ];
-
-  # -------------------------------------------------------------------------
-  # Helper functions — generate repetitive shell/nix fragments
-  # -------------------------------------------------------------------------
-
-  # NDK compile one C file with JNI_PACKAGE and standard includes
-  ndkCompileJni = hatterSrc: cName:
-    ''
-      ${ndkCc} -c -fPIC \
-        -DJNI_PACKAGE=me_jappie_hatter \
-        -I${sysroot}/usr/include \
-        -I$RTS_INCLUDE \
-        -I${hatterSrc}/include \
-        -o ${cName}.o \
-        ${hatterSrc}/cbits/${cName}.c
+  mkAndroidCode =
+    { androidSrc
+    , baseJavaSrc
+    }:
+    pkgs.runCommand "hatter-android-code"
+      {
+        nativeBuildInputs = with pkgs; [ jdk17_headless zip unzip ];
+        src = pkgs.lib.fileset.toSource {
+          root = ../.;
+          fileset = pkgs.lib.fileset.unions [ ../android/build-code.sh ../android/res/xml ../include ];
+        };
+      } ''
+      mkdir $out
+      sh $src/android/build-code.sh $out ${sdkRoot} ${androidLibs} ${androidSrc} \
+        ${if baseJavaSrc == null then "" else "${baseJavaSrc}"}
     '';
-
-  # Generate -optl-Wl,-u,<prefix><sym> flags
-  undefinedSymbolFlags = prefix: symbols:
-    builtins.concatStringsSep " \\\n          "
-      (map (s: "-optl-Wl,-u,${prefix}${s}") symbols);
-
-  # Generate header copy commands: cp <src>/<h> <dst>/<h>
-  copyBridgeHeaders = src: dst:
-    builtins.concatStringsSep "\n"
-      (map (h: "cp ${src}/${h} ${dst}/${h}") bridgeHeaders);
-
-  # Copy Hatter/*.hs modules from source tree
-  copyHatterModules = hatterSrc:
-    builtins.concatStringsSep "\n"
-      (map (m: "cp ${hatterSrc}/src/Hatter/${m}.hs Hatter/") hatterModules);
-
-  # Copy C source files to writable build dir
-  copyCbitsSources = hatterSrc:
-    builtins.concatStringsSep "\n"
-      (map (f: "cp ${hatterSrc}/cbits/${f}.c cbits/") appleCbitsSources);
-
-  # Generate cbits/*.c arguments for ghc -staticlib
-  cbitsSourceArgs =
-    builtins.concatStringsSep " \\\n          "
-      (map (f: "cbits/${f}.c") appleCbitsSources);
 
   # -------------------------------------------------------------------------
   # Internal: mkAppleStaticLib — shared implementation for iOS and watchOS
@@ -202,9 +158,12 @@ let
     , simulator ? false
     , pname ? "hatter-${platform}"
     , extraModuleCopy ? ""
-    , crossDeps ? null          # output of ios-deps.nix (lib/, pkgdb/)
+    , crossDeps                 # output of ios-deps.nix (lib/, pkgdb/)
+    , threadedRts ? false
+    , extraArchives ? []        # static C libraries (.a) that the app's packages need
     }:
     let
+      threadedFlag = if threadedRts then "-threaded" else "";
       mac2tool = import (hatterSrc + "/nix/mac2${platform}.nix") {
         inherit sources; pkgs = applePkgs;
       };
@@ -214,13 +173,14 @@ let
       inherit pname;
       version = "0.1.0.0";
 
-      src = hatterSrc + "/src";
+      # We don't unpack the Hatter sources. GHC would compile them again instead
+      # of using the package in crossDeps.
+      dontUnpack = true;
 
       nativeBuildInputs = [ appleGhc applePkgs.cctools ];
       buildInputs = [ libffiStatic gmpStatic ];
 
       buildPhase = ''
-        ${if crossDeps != null then ''
         # Hatter is pre-built in crossDeps — only compile per-app files.
         cp ${mainModule} Main.hs
 
@@ -232,41 +192,13 @@ let
         ${extraModuleCopy}
 
         ghc -staticlib \
-          -O2 \
+          -O2 ${threadedFlag} \
           ${if !simulator then iosDeviceCpuFlag else ""} \
           -o libHatter.a \
           -I${hatterSrc}/include \
           -package-db ${crossDeps}/pkgdb \
-          -optl-lffi \
-          ${undefinedSymbolFlags "_" (commonExportedSymbols ++ appleOnlySymbols)} \
           cbits/run_main.c \
           Main.hs
-        '' else ''
-        # Standalone build — compile hatter from source.
-        mkdir -p Hatter
-        ${copyHatterModules hatterSrc}
-        cp ${hatterSrc}/src/Hatter.hs .
-
-        # Extra module copies
-        ${extraModuleCopy}
-
-        cp ${mainModule} Main.hs
-
-        # Copy C sources into writable build dir (GHC writes .o next to them)
-        mkdir -p cbits
-        ${copyCbitsSources hatterSrc}
-
-        ghc -staticlib \
-          -O2 \
-          ${if !simulator then iosDeviceCpuFlag else ""} \
-          -o libHatter.a \
-          -I${hatterSrc}/include \
-          -optl-lffi \
-          ${undefinedSymbolFlags "_" (commonExportedSymbols ++ appleOnlySymbols)} \
-          ${cbitsSourceArgs} \
-          Main.hs \
-          Hatter.hs
-        ''}
       '';
 
       installPhase = ''
@@ -276,12 +208,13 @@ let
         libtool -static -o libCombined.a libHatter.a \
           ${gmpStatic}/lib/libgmp.a \
           ${libffiStatic}/lib/libffi.a \
-          ${if crossDeps != null then "${crossDeps}/lib/*.a" else ""}
+          ${crossDeps}/lib/*.a \
+          ${builtins.concatStringsSep " " extraArchives}
         mv libCombined.a libHatter.a
 
         ${mac2tool}/bin/${toolBin} ${if simulator then "-s" else ""} libHatter.a
         cp libHatter.a $out/lib/
-        ${copyBridgeHeaders "${hatterSrc}/include" "$out/include"}
+        cp ${hatterSrc}/include/*.h $out/include/
       '';
     };
 
@@ -293,31 +226,7 @@ let
     , platformSrc      # path to ios/ or watchos/ source directory
     , platformName     # "ios" or "watchos"
     , name
-    , maxNodes ? 256
-    , dynamicNodePool ? false
     }:
-    let
-      nodePoolCFlags =
-        if dynamicNodePool then ["-DDYNAMIC_NODE_POOL"]
-        else if maxNodes != 256 then ["-DMAX_NODES=${toString maxNodes}"]
-        else [];
-      # Inject OTHER_CFLAGS into project.yml when non-default pool settings used.
-      # Uses single-quoted -c and argv to avoid shell quoting issues.
-      flagYaml = ''[${builtins.concatStringsSep ", " (map (f: ''"${f}"'') nodePoolCFlags)}]'';
-      patchProjectYml =
-        if nodePoolCFlags == [] then ""
-        else ''
-          ${pkgs.python3}/bin/python3 -c '
-import sys
-yml = open(sys.argv[1]).read()
-yml = yml.replace(
-    "OTHER_LDFLAGS:",
-    "OTHER_CFLAGS: " + sys.argv[2] + "\n        OTHER_LDFLAGS:"
-)
-open(sys.argv[1], "w").write(yml)
-' "$out/share/${platformName}/project.yml" '${flagYaml}'
-        '';
-    in
     pkgs.stdenv.mkDerivation {
       inherit name;
 
@@ -328,18 +237,19 @@ open(sys.argv[1], "w").write(yml)
 
         cp -r ${platformSrc}/Hatter $out/share/${platformName}/
         cp -r ${platformSrc}/HatterUITests $out/share/${platformName}/
-        cp ${platformSrc}/project.yml $out/share/${platformName}/project.yml
-        ${if nodePoolCFlags != [] then ''chmod u+w $out/share/${platformName}/project.yml'' else ""}
+        cp ${platformSrc}/*.yml $out/share/${platformName}/
 
         cp ${platformLib}/lib/libHatter.a $out/share/${platformName}/lib/
-        ${copyBridgeHeaders "${platformLib}/include" "$out/share/${platformName}/include"}
-        ${patchProjectYml}
+        cp ${platformLib}/include/*.h $out/share/${platformName}/include/
       '';
 
       installPhase = "true";
     };
 
 in {
+  inherit androidPkgs ghc;
+  # For making the APK with other build systems.
+  inherit androidSdk androidLibs androidGmp androidLibffi;
 
   # ---------------------------------------------------------------------------
   # mkAndroidLib: Cross-compile Haskell to shared .so for Android (aarch64/armv7a)
@@ -354,40 +264,35 @@ in {
     , extraModuleCopy ? ""
     , extraLinkObjects ? []
     , extraGhcIncludeDirs ? []
-    , crossDeps ? null          # output of cross-deps.nix (lib/, lib-main/, pkgdb/)
+    , crossDeps                 # output of cross-deps.nix (lib/, lib-main/, pkgdb/)
     , extraGhcFlags ? []        # additional flags passed to cross-GHC
-    , maxNodes ? 256            # static pool size (ignored when dynamicNodePool=true)
-    , dynamicNodePool ? false   # use malloc/realloc instead of fixed array
+    , threadedRts ? false       # run forkIO threads between JNI callbacks too
+    , rtsOpts ? null            # RTS options, e.g. "-T" to keep GHC.Stats
     , soMaxSizeMB ? 200         # fail build if .so exceeds this (MB), catches whole-archive bloat
     }:
     let
       # Must match HatterActivity.java's System.loadLibrary("hatter").
       # Not configurable — any other name guarantees UnsatisfiedLinkError.
       soName = "libhatter.so";
+      bridgeFlags = if rtsOpts == null then "" else "-DHATTER_RTS_OPTS='\"${rtsOpts}\"'";
 
-      jniPackageMacro = builtins.replaceStrings ["."] ["_"] javaPackageName;
-
-      # Template Haskell support for consumer code: when crossDeps includes
-      # the iserv wrapper, add -fexternal-interpreter so GHC delegates TH
+      # Template Haskell support for consumer code: GHC delegates TH
       # splices to the QEMU-emulated iserv-proxy-interpreter.
-      thFlags = if crossDeps != null
-        then "-fexternal-interpreter -pgmi ${crossDeps}/bin/iserv-proxy-wrapper"
-        else "";
+      thFlags = "-fexternal-interpreter -pgmi ${crossDeps}/bin/iserv-proxy-wrapper";
     in
     pkgs.stdenv.mkDerivation {
       inherit pname;
       version = "0.1.0.0";
 
-      src = hatterSrc + "/src";
+      # Hatter is a package in crossDeps. There is nothing to unpack.
+      dontUnpack = true;
 
       nativeBuildInputs = [ ghc ];
-      buildInputs = [ androidPkgs.libffi androidPkgs.gmp ];
+      buildInputs = [ androidLibffi androidGmp ];
 
       buildPhase = ''
-        # Clean stale build artifacts from the source tree.
-        # Local cabal builds may leave .hi/.o files in src/ which confuse
-        # the cross-GHC (wrong profile tag "dyn" vs "").
-        find . -name '*.hi' -o -name '*.o' -o -name '*.dyn_hi' -o -name '*.dyn_o' | xargs rm -f
+        # Our GHC finds the C compiler and linker here.
+        PATH=$PATH:${androidPkgs.stdenv.cc}/bin
 
         # Discover RTS include path for HsFFI.h
         GHC_LIBDIR=$(${ghcCmd} --print-libdir)
@@ -397,36 +302,25 @@ in {
         echo "GHC libdir: $GHC_LIBDIR"
         echo "RTS include: $RTS_INCLUDE"
 
-        # Step 1: Compile JNI bridge and Android UI bridge with NDK clang
+        # Step 1: Compile the JNI bridges with NDK clang
+        compile_bridge() {
+          ${ndkCc} -c -fPIC -DJNI_PACKAGE=$1 ${bridgeFlags} \
+            -I${sysroot}/usr/include \
+            -I$RTS_INCLUDE \
+            -I${hatterSrc}/include \
+            -o bridges/$(basename $2 .c).o \
+            $2
+        }
+        mkdir bridges
         # Core library C files always use me_jappie_hatter because
         # native methods are declared on HatterActivity (the library's
         # own class), not the consumer's subclass.
-        ${builtins.concatStringsSep "\n" (map (ndkCompileJni hatterSrc) androidJniBridgeFiles)}
-
-        ${ndkCc} -c -fPIC \
-          ${if dynamicNodePool then "-DDYNAMIC_NODE_POOL"
-            else if maxNodes != 256 then "-DMAX_NODES=${toString maxNodes}"
-            else ""} \
-          -I${sysroot}/usr/include \
-          -I$RTS_INCLUDE \
-          -I${hatterSrc}/include \
-          -o ui_bridge_android.o \
-          ${hatterSrc}/cbits/ui_bridge_android.c
-
-        # Compile extra JNI bridge sources (consumer-specific JNI methods)
-        ${builtins.concatStringsSep "\n" (builtins.genList (i:
-          let src = builtins.elemAt extraJniBridge i;
-              base = builtins.replaceStrings ["/"] ["_"] (builtins.baseNameOf src);
-              oName = "extra_jni_${toString i}.o";
-          in ''
-        ${ndkCc} -c -fPIC \
-          -DJNI_PACKAGE=${jniPackageMacro} \
-          -I${sysroot}/usr/include \
-          -I$RTS_INCLUDE \
-          -I${hatterSrc}/include \
-          -o ${oName} \
-          ${src}
-          '') (builtins.length extraJniBridge))}
+        for file in ${hatterSrc}/cbits/{jni_*,*_android}.c; do
+          compile_bridge me_jappie_hatter $file
+        done
+        for file in ${builtins.concatStringsSep " " (map (file: "${file}") extraJniBridge)}; do
+          compile_bridge ${builtins.replaceStrings ["."] ["_"] javaPackageName} $file
+        done
 
         # Extra NDK compilation (e.g. SQLite, storage helpers)
         ${extraNdkCompile ndkCc sysroot}
@@ -446,7 +340,9 @@ in {
 
         # Step 3: Link shared library.
         # Discover boot library paths dynamically — hash suffixes vary.
-        GHC_PKG_DIR="${ghcPkgDir}"
+        # Under GHC's libdir, whose per-platform directory GHC 9.14 names with
+        # a hash suffix.
+        GHC_PKG_DIR="$GHC_LIBDIR"
 
         find_lib() {
           local result
@@ -462,7 +358,11 @@ in {
           echo "$result"
         }
 
+        ${if threadedRts then ''
+        RTS_LIB=$(find "$GHC_PKG_DIR" -name 'libHSrts-*_thr.a' | head -1)
+        '' else ''
         RTS_LIB=$(find_lib "rts")
+        ''}
         GHC_PRIM_LIB=$(find_lib "ghc-prim")
         GHC_BIGNUM_LIB=$(find_lib "ghc-bignum")
         GHC_INTERNAL_LIB=$(find_lib "ghc-internal")
@@ -486,7 +386,7 @@ in {
         ${ghcCmd} -c -O2 -split-sections \
           -I${hatterSrc}/include \
           ${builtins.concatStringsSep " " (map (d: "-I${d}") extraGhcIncludeDirs)} \
-          ${if crossDeps != null then "-package-db ${crossDeps}/pkgdb" else ""} \
+          -package-db ${crossDeps}/pkgdb \
           ${thFlags} \
           ${builtins.concatStringsSep " " extraGhcFlags} \
           -i -i. \
@@ -500,23 +400,26 @@ in {
         ${ghcCmd} -shared \
           -no-auto-link-packages \
           -o ${soName} \
-          ${if crossDeps != null then "-package-db ${crossDeps}/pkgdb" else ""} \
+          -package-db ${crossDeps}/pkgdb \
           Main.o \
           numa_stubs.o \
           run_main.o \
-          -optl-L${androidPkgs.gmp}/lib \
-          -optl-L${androidPkgs.libffi}/lib \
+          -optl-L${androidGmp}/lib \
+          -optl-L${androidLibffi}/lib \
+          -optl-L${ghc.iconv}/lib \
           -optl-lffi \
           -optl-lgmp \
+          -optl-liconv \
+          -optl-lcharset \
           -optl-llog \
+          -optl-landroid \
+          -optl-ljnigraphics \
           -optl-Wl,-z,max-page-size=16384 \
           -optl-Wl,--gc-sections \
-          ${builtins.concatStringsSep " \\\n          "
-            (map (f: "-optl$(pwd)/${f}.o") androidJniBridgeFiles)} \
-          -optl$(pwd)/ui_bridge_android.o \
-          ${builtins.concatStringsSep " " (builtins.genList (i: "-optl$(pwd)/extra_jni_${toString i}.o") (builtins.length extraJniBridge))} \
+          -optl-Wl,--version-script=${../android/exports.map} \
+          -optl-Wl,--pack-dyn-relocs=android \
+          $(printf -- '-optl%s ' $PWD/bridges/*.o) \
           ${builtins.concatStringsSep " " (map (o: "-optl${o}") extraLinkObjects)} \
-          ${undefinedSymbolFlags "" (commonExportedSymbols ++ androidOnlySymbols)} \
           -optl-Wl,--wrap=registerForeignExports \
           -optl-Wl,--no-undefined \
           -optl-Wl,--whole-archive \
@@ -532,10 +435,10 @@ in {
           -optl$CONTAINERS_LIB \
           -optl$TRANSFORMERS_LIB \
           -optl$TIME_LIB \
-          ${if crossDeps != null then "$(find ${crossDeps}/lib-main -name '*.a' -exec printf '-optl%s ' {} +)" else ""} \
+          $(find ${crossDeps}/lib-main -name '*.a' -exec printf '-optl%s ' {} +) \
           -optl-Wl,--no-whole-archive \
-          ${if crossDeps != null then "$(find ${crossDeps}/lib -name '*.a' -exec printf '-optl%s ' {} +)" else ""} \
-          ${if crossDeps != null then "$(find ${crossDeps}/lib-boot -name '*.a' -exec printf '-optl%s ' {} +)" else ""}
+          $(find ${crossDeps}/lib -name '*.a' -exec printf '-optl%s ' {} +) \
+          $(find ${crossDeps}/lib-boot -name '*.a' -exec printf '-optl%s ' {} +)
       '';
 
       installPhase = ''
@@ -563,8 +466,8 @@ in {
         echo "Stripped: $((SO_BEFORE / 1048576)) MB -> $((SO_AFTER / 1048576)) MB"
 
         # Bundle runtime dependencies (not provided by Android)
-        cp ${androidPkgs.gmp}/lib/libgmp.so $out/lib/${archConfig.abiDir}/
-        cp ${androidPkgs.libffi}/lib/libffi.so $out/lib/${archConfig.abiDir}/
+        cp ${androidGmp}/lib/libgmp.so $out/lib/${archConfig.abiDir}/
+        cp ${androidLibffi}/lib/libffi.so $out/lib/${archConfig.abiDir}/
       '';
     };
 
@@ -578,76 +481,43 @@ in {
     , baseJavaSrc ? null      # path to hatter's android/java/ for consumer APKs
     , apkName ? "app.apk"
     , name ? "app-apk"
+    , sign ? true             # false leaves the APK unsigned, to sign outside Nix.
+                              # Otherwise, we sign with a new key in each build.
+                              # Android won't install that over the last APK.
     }:
     let
       resolvedLibs =
         if sharedLibs != null then sharedLibs
         else if sharedLib != null then [{ lib = sharedLib; abiDir = "arm64-v8a"; }]
         else builtins.throw "mkApk: either sharedLibs or sharedLib must be provided";
+      code = mkAndroidCode { inherit androidSrc baseJavaSrc; };
     in
     pkgs.stdenv.mkDerivation {
       inherit name;
 
-      src = androidSrc;
+      dontUnpack = true;
+
+      # For apksigner, to sign an unsigned APK.
+      passthru = { inherit androidSdk; jdk = pkgs.jdk17_headless; };
 
       nativeBuildInputs = with pkgs; [
+        gawk
         jdk17_headless
         zip
-        unzip
       ];
 
       buildPhase = ''
         export HOME=$TMPDIR
 
-        echo "=== Step 1: Compile resources with aapt2 ==="
-        mkdir -p compiled_res
-        ${buildTools}/aapt2 compile \
-          --dir res \
-          -o compiled_res/
-
-        echo "=== Step 2: Link resources with aapt2 ==="
-        mkdir -p gen
-        ${buildTools}/aapt2 link \
-          -I ${platform}/android.jar \
-          --manifest AndroidManifest.xml \
-          --java gen \
-          -o base.apk \
-          compiled_res/*.flat
-
-        echo "=== Step 3: Compile Java sources ==="
-        mkdir -p classes
-        find gen -name "*.java" -print
-
-        javac \
-          -source 11 -target 11 \
-          -classpath ${platform}/android.jar \
-          -d classes \
-          $(find gen -name '*.java') \
-          $(find java -name '*.java') \
-          ${if baseJavaSrc != null then "$(find ${baseJavaSrc} -name '*.java')" else ""}
-
-        echo "=== Step 4: Convert to DEX ==="
-        mkdir -p dex_out
-        ${buildTools}/d8 \
-          --min-api 26 \
-          --output dex_out \
-          $(find classes -name "*.class")
-
-        echo "=== Step 5: Build APK ==="
-        cp base.apk unsigned.apk
-        cd dex_out
-        zip -j ../unsigned.apk classes.dex
-        cd ..
+        echo "=== Step 1: Build APK ==="
         ${builtins.concatStringsSep "\n" (map (sl: ''
         mkdir -p lib/${sl.abiDir}
         cp ${sl.lib}/lib/${sl.abiDir}/*.so lib/${sl.abiDir}/
         '') resolvedLibs)}
-        zip -r unsigned.apk lib/
+        sh ${../android/package.sh} aligned.apk ${sdkRoot} ${code} lib
 
-        echo "=== Step 6: Zipalign ==="
-        ${buildTools}/zipalign -f 4 unsigned.apk aligned.apk
-
-        echo "=== Step 7: Sign APK ==="
+        ${if sign then ''
+        echo "=== Step 2: Sign APK ==="
         keytool -genkeypair \
           -keystore debug.keystore \
           -storepass android \
@@ -665,6 +535,9 @@ in {
           --ks-key-alias debug \
           --out ${apkName} \
           aligned.apk
+        '' else ''
+        cp aligned.apk ${apkName}
+        ''}
       '';
 
       installPhase = ''
@@ -685,14 +558,12 @@ in {
     { iosLib
     , iosSrc
     , name ? "simulator-app"
-    , maxNodes ? 256
-    , dynamicNodePool ? false
     }:
     mkAppleSimulatorApp {
       platformLib = iosLib;
       platformSrc = iosSrc;
       platformName = "ios";
-      inherit name maxNodes dynamicNodePool;
+      inherit name;
     };
 
   # ---------------------------------------------------------------------------

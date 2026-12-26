@@ -10,20 +10,11 @@
  */
 
 #import <Foundation/Foundation.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "HttpBridge.h"
 
 #define LOG_TAG "HttpBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnHttpResult(void *ctx, int32_t requestId,
-                                 int32_t resultCode, int32_t httpStatus,
-                                 const char *headers,
-                                 const char *body, int32_t bodyLen);
+#include "LogIOS.h"
 
 /* ---- Global state ---- */
 static void *g_haskell_ctx = NULL;
@@ -54,7 +45,7 @@ static void ios_http_request(void *ctx, int32_t requestId, int32_t method,
     if ([args containsObject:@"--autotest-buttons"] || [args containsObject:@"--autotest"]) {
         LOGI("http_request: autotest mode -- returning stub success");
         const char *stubHeaders = "Content-Type: text/plain\n";
-        const char *stubBody = "";
+        const uint8_t *stubBody = (const uint8_t *)"";
         dispatch_async(dispatch_get_main_queue(), ^{
             haskellOnHttpResult(ctx, requestId, HTTP_RESULT_SUCCESS, 200,
                                 stubHeaders, stubBody, 0);
@@ -122,16 +113,13 @@ static void ios_http_request(void *ctx, int32_t requestId, int32_t method,
             for (NSString *key in respHeaders) {
                 [headerStr appendFormat:@"%@: %@\n", key, respHeaders[key]];
             }
-            const char *cHeaders = [headerStr UTF8String];
 
-            const char *cBody = data ? [data bytes] : NULL;
-            int32_t cBodyLen = data ? (int32_t)[data length] : 0;
+            LOGI("http_request: response status=%d, bodyLen=%d", httpStatus, (int32_t)data.length);
 
-            LOGI("http_request: response status=%d, bodyLen=%d", httpStatus, cBodyLen);
-
+            /* The block retains the headers and the data. */
             dispatch_async(dispatch_get_main_queue(), ^{
-                haskellOnHttpResult(ctx, requestId, HTTP_RESULT_SUCCESS,
-                                    httpStatus, cHeaders, cBody, cBodyLen);
+                haskellOnHttpResult(ctx, requestId, HTTP_RESULT_SUCCESS, httpStatus,
+                                    headerStr.UTF8String, data.bytes, (int32_t)data.length);
             });
         }];
 
@@ -146,7 +134,6 @@ static void ios_http_request(void *ctx, int32_t requestId, int32_t method,
  */
 void setup_ios_http_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
     g_haskell_ctx = haskellCtx;
 
     http_register_impl(ios_http_request);

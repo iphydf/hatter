@@ -26,6 +26,7 @@ import Hatter.Widget
   , WebViewConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -55,10 +56,5 @@ webViewDemoView urlRef onPageLoad onLoadExampleOrg _userState = do
         { wvUrl = pack currentUrl
         , wvOnPageLoad = Just onPageLoad
         }
-    , Button ButtonConfig
-        { bcLabel = "Load example.org"
-        , bcAction = onLoadExampleOrg
-        , bcFontConfig = Nothing
-        , bcTextColor = Nothing
-        }
+    , button "Load example.org" onLoadExampleOrg
     ]

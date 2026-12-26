@@ -11,23 +11,11 @@
 
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <UIKit/UIKit.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "PlatformSignInBridge.h"
 
 #define LOG_TAG "PlatformSignInBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnPlatformSignInResult(void *ctx, int32_t requestId,
-                                           int32_t statusCode,
-                                           const char *identityToken,
-                                           const char *userId,
-                                           const char *email,
-                                           const char *fullName,
-                                           int32_t provider);
+#include "LogIOS.h"
 
 /* Delegate for ASAuthorizationController */
 @interface PlatformSignInDelegate : NSObject <ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding>
@@ -167,8 +155,6 @@ static void ios_platform_sign_in_start(void *ctx, int32_t requestId,
  */
 void setup_ios_platform_sign_in_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     platform_sign_in_register_impl(ios_platform_sign_in_start);
 
     LOGI("iOS platform sign-in bridge initialized");

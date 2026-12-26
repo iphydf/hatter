@@ -5,7 +5,7 @@
 # The emulator always has network connectivity, so the bridge should
 # report connected=True with some transport type.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, NETWORK_STATUS_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -22,7 +22,8 @@ wait_for_logcat "setHandler" 30 || true
 
 # Tap Start Monitoring button
 tap_button "Start Monitoring" || { echo "WARNING: could not tap Start Monitoring"; }
-wait_for_logcat "Network monitoring started" 15 || true
+# Android reports the network status a bit later.
+wait_for_logcat "Network:.*connected=" 15 || true
 
 # Dump logcat to check for network status callback
 LOGCAT_FILE="$WORK_DIR/networkstatus_logcat.txt"

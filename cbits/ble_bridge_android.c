@@ -13,25 +13,13 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include "Hatter.h"
 #include "BleBridge.h"
 #include "JniBridge.h"
 
 #define LOG_TAG "BleBridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-/* Haskell FFI exports (dispatch results back to Haskell callbacks) */
-extern void haskellOnBleScanResult(void *ctx, const char *name, const char *address, int32_t rssi,
-                                   const uint8_t *advertisement, int32_t advertisement_length);
-extern void haskellOnBleConnectionEvent(void *ctx, int32_t event);
-extern void haskellOnBleCharacteristicDiscovered(void *ctx, const char *serviceUuid,
-                                                 const char *characteristicUuid,
-                                                 int32_t properties);
-extern void haskellOnBleGattResult(void *ctx, int32_t operation, int32_t status,
-                                   const uint8_t *data, int32_t length);
-extern void haskellOnBleNotification(void *ctx, const char *serviceUuid,
-                                     const char *characteristicUuid,
-                                     const uint8_t *data, int32_t length);
 
 /* ---- Global state (valid only on the UI thread) ---- */
 static JNIEnv  *g_env          = NULL;
@@ -70,7 +58,7 @@ static int32_t android_ble_check_adapter(void)
     return (int32_t)result;
 }
 
-static void android_ble_start_scan(void *ctx, const char *service_uuid_filter)
+static void android_ble_start_scan(void *ctx, const char *filters)
 {
     JNIEnv *env = g_env;
     if (!env || !g_activity) {
@@ -79,17 +67,15 @@ static void android_ble_start_scan(void *ctx, const char *service_uuid_filter)
     }
 
     g_haskell_ctx = ctx;
-    LOGI("ble_start_scan(filter=%s)", service_uuid_filter ? service_uuid_filter : "(none)");
-    jstring jfilter = service_uuid_filter
-        ? (*env)->NewStringUTF(env, service_uuid_filter)
-        : NULL;
-    (*env)->CallVoidMethod(env, g_activity, g_method_startBleScan, jfilter);
+    LOGI("ble_start_scan(filters=%s)", filters ? filters : "(none)");
+    jstring jfilters = filters ? (*env)->NewStringUTF(env, filters) : NULL;
+    (*env)->CallVoidMethod(env, g_activity, g_method_startBleScan, jfilters);
     if ((*env)->ExceptionCheck(env)) {
         LOGE("ble_start_scan: Java exception thrown");
         (*env)->ExceptionClear(env);
     }
-    if (jfilter) {
-        (*env)->DeleteLocalRef(env, jfilter);
+    if (jfilters) {
+        (*env)->DeleteLocalRef(env, jfilters);
     }
 }
 
@@ -270,9 +256,10 @@ void setup_android_ble_bridge(JNIEnv *env, jobject activity, void *haskellCtx)
     g_env = env;
     g_haskell_ctx = haskellCtx;
 
-    if (!g_activity) {
-        g_activity = (*env)->NewGlobalRef(env, activity);
+    if (g_activity) {
+        (*env)->DeleteGlobalRef(env, g_activity);
     }
+    g_activity = (*env)->NewGlobalRef(env, activity);
 
     jclass actClass = (*env)->GetObjectClass(env, activity);
 

@@ -10,6 +10,7 @@ import Data.Text (pack)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -19,8 +20,8 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
-import Hatter.Dialog (DialogAction(..), DialogConfig(..), DialogState(..), showDialog)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Dialog (DialogAction(..), DialogConfig(..), DialogState, showDialog)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -59,7 +60,7 @@ main = do
     }
   -- Populate the IORef now that the AppContext exists.
   appCtx <- derefAppContext ctxPtr
-  writeIORef dialogStateRef (Just (acDialogState appCtx))
+  writeIORef dialogStateRef (Just (userDialogState (acUserState appCtx)))
   platformLog "Dialog demo app registered"
   pure ctxPtr
 
@@ -67,16 +68,6 @@ main = do
 dialogDemoView :: Action -> Action -> IO Widget
 dialogDemoView onShowAlert onShowConfirm = pure $ column
   [ Text TextConfig { tcLabel = "Dialog Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Show Alert"
-      , bcAction     = onShowAlert
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
-  , Button ButtonConfig
-      { bcLabel      = "Show Confirm"
-      , bcAction     = onShowConfirm
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Show Alert" onShowAlert
+  , button "Show Confirm" onShowConfirm
   ]
