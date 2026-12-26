@@ -2,17 +2,20 @@
 -- AuthSession, PlatformSignIn, Location, BottomSheet, Camera, HTTP,
 -- NetworkStatus.
 module Test.PlatformTests
-  ( permissionTests
+  ( requestsTests
+  , permissionTests
   , secureStorageTests
   , bleTests
   , dialogTests
   , authSessionTests
   , platformSignInTests
   , locationTests
+  , notificationTests
   , bottomSheetTests
   , cameraTests
   , httpTests
   , networkStatusTests
+  , absentTests
   ) where
 
 import Test.Tasty
@@ -22,18 +25,20 @@ import Data.ByteString qualified as BS
 import Data.IORef (newIORef, readIORef, writeIORef, modifyIORef')
 import Data.IntMap.Strict qualified as IntMap
 import Data.UUID.Types qualified as UUID
+import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty(..))
 import Data.Text qualified as Text
+import Data.Word (Word32)
 import Foreign.C.String (newCString)
 import Foreign.Marshal.Alloc (free)
 import Foreign.Ptr (castPtr, nullPtr)
+import Hatter.Entry (haskellRenderUI, newAppContext)
+import Hatter.Animation (AnimationState(..))
 import Hatter.AppContext (AppContext(..), freeAppContext, derefAppContext)
-import Hatter.AppContext (newAppContext)
-import Hatter.Widget (TextConfig(..), Widget(..))
+import Hatter.Widget (TextConfig(..), Widget(..), WidgetStyle(..), column, defaultStyle, linearAnimation, text)
 import Hatter.Permission
   ( PermissionStatus(..)
-  , PermissionState(..)
-  , newPermissionState
+  , PermissionState
   , requestPermission
   , checkPermission
   , dispatchPermissionResult
@@ -43,12 +48,10 @@ import Hatter.Permission
   )
 import Hatter.SecureStorage
   ( SecureStorageStatus(..)
-  , SecureStorageState(..)
-  , newSecureStorageState
+  , SecureStorageState
   , secureStorageWrite
   , secureStorageRead
   , secureStorageDelete
-  , dispatchSecureStorageResult
   , storageStatusFromInt
   )
 import Hatter.Ble
@@ -90,6 +93,7 @@ import Hatter.Ble
   , bleCharacteristicPropertiesToBits
   , checkBleAdapter
   , startBleScan
+  , BleScanFilter(..)
   , startFilteredBleScan
   , stopBleScan
   , connectBleDevice
@@ -109,16 +113,14 @@ import Hatter.Ble
 import Hatter.Dialog
   ( DialogAction(..)
   , DialogConfig(..)
-  , DialogState(..)
-  , newDialogState
+  , DialogState
   , showDialog
   , dispatchDialogResult
   , dialogActionFromInt
   )
 import Hatter.AuthSession
   ( AuthSessionResult(..)
-  , AuthSessionState(..)
-  , newAuthSessionState
+  , AuthSessionState
   , startAuthSession
   , dispatchAuthSessionResult
   , authSessionResultFromInt
@@ -127,8 +129,7 @@ import Hatter.PlatformSignIn
   ( SignInProvider(..)
   , SignInCredential(..)
   , SignInResult(..)
-  , PlatformSignInState(..)
-  , newPlatformSignInState
+  , PlatformSignInState
   , startPlatformSignIn
   , dispatchPlatformSignInResult
   , signInResultFromInt
@@ -143,11 +144,19 @@ import Hatter.Location
   , stopLocationUpdates
   , dispatchLocationUpdate
   )
+import Hatter.Notification
+  ( Notification(..)
+  , NotificationKind(..)
+  , cancelNotification
+  , fullScreenAllowed
+  , notificationsAllowed
+  , showNotification
+  , updateNotification
+  )
 import Hatter.BottomSheet
   ( BottomSheetAction(..)
   , BottomSheetConfig(..)
-  , BottomSheetState(..)
-  , newBottomSheetState
+  , BottomSheetState
   , showBottomSheet
   , dispatchBottomSheetResult
   , bottomSheetActionFromInt
@@ -156,8 +165,7 @@ import Hatter.Camera
   ( CameraStatus(..)
   , Picture(..)
   , CameraResult(..)
-  , CameraState(..)
-  , newCameraState
+  , CameraEvent(..)
   , cameraSourceToInt
   , cameraStatusFromInt
   , capturePhoto
@@ -173,8 +181,7 @@ import Hatter.Http
   , HttpRequest(..)
   , HttpResponse(..)
   , HttpError(..)
-  , HttpState(..)
-  , newHttpState
+  , HttpState
   , httpMethodToInt
   , performRequest
   , serializeHeaders
@@ -192,7 +199,36 @@ import Hatter.NetworkStatus
   , networkTransportFromInt
   , networkTransportToInt
   )
-import Test.Helpers (makeSimpleApp)
+import Hatter.Requests (Requests, answer, newRequests, request)
+import Hatter.Types (UserState(..))
+import Test.Helpers (captureStderr, makeSimpleApp, testApp, withAppContext)
+
+-- | Send a request, answer it, and get everything that the callback received. The
+-- number of the request is 0.
+heardFrom :: (Requests result -> IO ()) -> IO [result]
+heardFrom answers = do
+  heard <- newIORef []
+  requests <- newRequests =<< newIORef nullPtr
+  request requests (\result -> modifyIORef' heard (result :)) (\_ _ -> pure ())
+  answers requests
+  reverse <$> readIORef heard
+
+requestsTests :: TestTree
+requestsTests = testGroup "Requests"
+  [ testCase "a request is answered once, by its number" $ do
+      requests <- newRequests =<< newIORef nullPtr
+      heard <- newIORef []
+      let ask name = request requests (\result -> modifyIORef' heard ((name, result) :)) (\_ number -> pure number)
+      first <- ask 'a'
+      second <- ask 'b'
+      (first, second) @?= (0, 1)
+      answer "test" requests second 0 (Just "ok")
+      answer "test" requests second 0 (Just "again")
+      answer "test" requests 9 0 (Just "never asked")
+      answer "test" requests first 7 Nothing
+      answer "test" requests first 0 (Just ("after an unknown code" :: String))
+      readIORef heard >>= (@?= [('a', "after an unknown code"), ('b', "ok")])
+  ]
 
 -- | Permission tests.  The @ffiPermState@ parameter is the 'PermissionState'
 -- from a context created once in 'main' via 'startMobileApp'.  This
@@ -213,41 +249,8 @@ permissionTests ffiPermState = sequentialTestGroup "Permission" AllFinish
       status <- checkPermission PermissionLocation
       status @?= PermissionGranted
 
-  , testCase "dispatchPermissionResult with PermissionDenied fires callback correctly" $ do
-      ref <- newIORef (Nothing :: Maybe PermissionStatus)
-      permState <- newPermissionState
-      modifyIORef' (psCallbacks permState) (\_ ->
-        IntMap.singleton 0 (\status -> modifyIORef' ref (const (Just status))))
-      dispatchPermissionResult permState 0 1
-      result <- readIORef ref
-      result @?= Just PermissionDenied
-
-  , testCase "callback is removed after dispatch (second dispatch is a no-op)" $ do
-      ref <- newIORef (0 :: Int)
-      permState <- newPermissionState
-      modifyIORef' (psCallbacks permState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchPermissionResult permState 0 0
-      count1 <- readIORef ref
-      count1 @?= 1
-      -- Second dispatch for same ID should be a no-op (callback removed)
-      dispatchPermissionResult permState 0 0
-      count2 <- readIORef ref
-      count2 @?= 1
-
-  , testCase "unknown request ID does not crash" $ do
-      permState <- newPermissionState
-      -- Should not throw (logs to stderr)
-      dispatchPermissionResult permState 999 0
-
-  , testCase "unknown status code does not fire callback" $ do
-      ref <- newIORef (0 :: Int)
-      permState <- newPermissionState
-      modifyIORef' (psCallbacks permState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchPermissionResult permState 0 42
-      count <- readIORef ref
-      count @?= 0
+  , testCase "dispatchPermissionResult with PermissionDenied fires callback correctly" $
+      heardFrom (\requests -> dispatchPermissionResult requests 0 1) >>= (@?= [PermissionDenied])
 
   , testCase "multiple simultaneous pending requests dispatch independently" $ do
       refA <- newIORef (Nothing :: Maybe PermissionStatus)
@@ -344,19 +347,6 @@ secureStorageTests ffiSecureStorageState = sequentialTestGroup "SecureStorage" A
       readValue <- readIORef valueRef
       readValue @?= Just "second"
 
-  , testCase "write callback removed after dispatch" $ do
-      ref <- newIORef (0 :: Int)
-      storageState <- newSecureStorageState
-      modifyIORef' (ssWriteCallbacks storageState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchSecureStorageResult storageState 0 0 Nothing
-      count1 <- readIORef ref
-      count1 @?= 1
-      -- Second dispatch for same ID should be a no-op
-      dispatchSecureStorageResult storageState 0 0 Nothing
-      count2 <- readIORef ref
-      count2 @?= 1
-
   , testCase "storageStatusFromInt roundtrips valid codes" $ do
       storageStatusFromInt 0 @?= Just StorageSuccess
       storageStatusFromInt 1 @?= Just StorageNotFound
@@ -366,20 +356,6 @@ secureStorageTests ffiSecureStorageState = sequentialTestGroup "SecureStorage" A
       storageStatusFromInt 3 @?= Nothing
       storageStatusFromInt (-1) @?= Nothing
       storageStatusFromInt 100 @?= Nothing
-
-  , testCase "unknown request ID does not crash" $ do
-      storageState <- newSecureStorageState
-      -- Should not throw (logs to stderr)
-      dispatchSecureStorageResult storageState 999 0 Nothing
-
-  , testCase "unknown status code does not fire callback" $ do
-      ref <- newIORef (0 :: Int)
-      storageState <- newSecureStorageState
-      modifyIORef' (ssWriteCallbacks storageState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchSecureStorageResult storageState 0 42 Nothing
-      count <- readIORef ref
-      count @?= 0
   ]
 
 -- | BLE scanning and connection tests.  The 'BleState' argument is
@@ -415,7 +391,7 @@ bleTests ffiBleState = testGroup "BLE"
       status @?= BleAdapterOn
 
   , testCase "startBleScan registers callback" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       startBleScan bleState (\_ -> pure ())
       maybeCb <- readIORef (blesScanCallback bleState)
       case maybeCb of
@@ -423,7 +399,7 @@ bleTests ffiBleState = testGroup "BLE"
         Just _  -> pure ()
 
   , testCase "stopBleScan clears callback" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       startBleScan bleState (\_ -> pure ())
       stopBleScan bleState
       maybeCb <- readIORef (blesScanCallback bleState)
@@ -432,7 +408,7 @@ bleTests ffiBleState = testGroup "BLE"
         Just _  -> assertFailure "callback should be Nothing after stopBleScan"
 
   , testCase "dispatchBleScanResult fires registered callback" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe BleScanResult)
       startBleScan bleState (\result -> writeIORef ref (Just result))
       cName <- newCString "TestDevice"
@@ -450,7 +426,7 @@ bleTests ffiBleState = testGroup "BLE"
           bsrAdvertisement scanResult @?= Right emptyBleAdvertisement
 
   , testCase "dispatchBleScanResult with no active scan is no-op" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       cName <- newCString "Ignored"
       cAddr <- newCString "00:00:00:00:00:00"
       -- Should not throw or crash
@@ -459,7 +435,7 @@ bleTests ffiBleState = testGroup "BLE"
       free cAddr
 
   , testCase "multiple scan results accumulate" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef ([] :: [BleScanResult])
       startBleScan bleState (\result -> modifyIORef' ref (++ [result]))
       cName1 <- newCString "Device1"
@@ -481,7 +457,7 @@ bleTests ffiBleState = testGroup "BLE"
         _ -> assertFailure "expected exactly 2 results"
 
   , testCase "startBleScan replaces existing callback" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       refOld <- newIORef (0 :: Int)
       refNew <- newIORef (0 :: Int)
       startBleScan bleState (\_ -> modifyIORef' refOld (+ 1))
@@ -498,7 +474,7 @@ bleTests ffiBleState = testGroup "BLE"
       newCount @?= 1
 
   , testCase "null device name handled as empty Text" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe BleScanResult)
       startBleScan bleState (\result -> writeIORef ref (Just result))
       cAddr <- newCString "FF:EE:DD:CC:BB:AA"
@@ -512,7 +488,7 @@ bleTests ffiBleState = testGroup "BLE"
           bsrDeviceAddress scanResult @?= BleDeviceAddress "FF:EE:DD:CC:BB:AA"
 
   , testCase "dispatchBleScanResult parses the advertisement bytes" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe BleScanResult)
       startBleScan bleState (\result -> writeIORef ref (Just result))
       cName <- newCString "KBPro-F4F5F6"
@@ -692,7 +668,7 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just BleConnectionFailed
 
   , testCase "dispatchBleConnectionEvent fires registered callback" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef ([] :: [BleConnectionEvent])
       connectBleDevice bleState (BleDeviceAddress "11:22:33:44:55:66")
         (\event -> modifyIORef' ref (++ [event]))
@@ -702,14 +678,14 @@ bleTests ffiBleState = testGroup "BLE"
       events @?= [BleConnectionEstablished, BleConnectionClosed]
 
   , testCase "dispatchBleConnectionEvent without callback is safe" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       -- Logs loudly to stderr but must not crash
       dispatchBleConnectionEvent bleState BleConnectionClosed
 
   , testCase "disconnectBleDevice keeps the connection callback" $ do
       -- The BleConnectionClosed event arrives after the disconnect
       -- call, so the callback must survive disconnectBleDevice.
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe BleConnectionEvent)
       connectBleDevice bleState (BleDeviceAddress "11:22:33:44:55:66")
         (\event -> writeIORef ref (Just event))
@@ -771,7 +747,7 @@ bleTests ffiBleState = testGroup "BLE"
   , testCase "second GATT operation while one is pending fails with BleGattBusy" $ do
       -- A null-context BleState never receives the stub's completion,
       -- so the first operation stays pending.
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       discoverBleServices bleState (\_ -> pure ())
       ref <- newIORef (Nothing :: Maybe (Either BleGattError BleCharacteristicValue))
       readBleCharacteristic bleState testServiceUuid testCharacteristicUuid
@@ -780,7 +756,7 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just (Left BleGattBusy)
 
   , testCase "discovery accumulates streamed characteristics in order" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe (Either BleGattError [BleDiscoveredCharacteristic]))
       discoverBleServices bleState (\result -> writeIORef ref (Just result))
       dispatchBleCharacteristicDiscovered bleState testDiscoveredRead
@@ -792,7 +768,7 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just (Right [testDiscoveredRead, testDiscoveredEcho])
 
   , testCase "read completion delivers the payload" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe (Either BleGattError BleCharacteristicValue))
       readBleCharacteristic bleState testServiceUuid testCharacteristicUuid
         (\result -> writeIORef ref (Just result))
@@ -803,7 +779,7 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just (Right "hatter")
 
   , testCase "mismatched completion fails the pending operation loudly" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe (Either BleGattError BleCharacteristicValue))
       readBleCharacteristic bleState testServiceUuid testCharacteristicUuid
         (\result -> writeIORef ref (Just result))
@@ -814,7 +790,7 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just (Left (BleGattFailed (-2)))
 
   , testCase "subscription delivers notifications until unsubscribed" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       notificationsRef <- newIORef ([] :: [BleCharacteristicValue])
       subscribedRef <- newIORef (Nothing :: Maybe (Either BleGattError ()))
       subscribeBleCharacteristic bleState testServiceUuid testCharacteristicUuid
@@ -841,7 +817,7 @@ bleTests ffiBleState = testGroup "BLE"
       -- Apps subscribe with whatever case they wrote the UUID in;
       -- Android dispatches notifications with lowercase UUIDs and iOS
       -- with uppercase ones.
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe BleCharacteristicValue)
       subscribeBleCharacteristic bleState testServiceUuid testCharacteristicUuid
         (\payload -> writeIORef ref (Just payload))
@@ -857,7 +833,7 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just "lowercase"
 
   , testCase "failed subscription removes the notification callback" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       notificationsRef <- newIORef (0 :: Int)
       subscribedRef <- newIORef (Nothing :: Maybe (Either BleGattError ()))
       subscribeBleCharacteristic bleState testServiceUuid testCharacteristicUuid
@@ -873,7 +849,7 @@ bleTests ffiBleState = testGroup "BLE"
       notifications @?= 0
 
   , testCase "MTU completion delivers the granted value" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe (Either BleGattError BleMtu))
       requestBleMtu bleState (BleMtu 247) (\result -> writeIORef ref (Just result))
       dispatchBleGattCompletion bleState BleGattCompletion
@@ -883,15 +859,22 @@ bleTests ffiBleState = testGroup "BLE"
       result @?= Just (Right (BleMtu 247))
 
   , testCase "completion without a pending operation is safe" $ do
-      bleState <- newBleState
+      bleState <- newBleState =<< newIORef nullPtr
       -- Logs loudly to stderr but must not crash.
       dispatchBleGattCompletion bleState BleGattCompletion
         { bgcOperation = BleGattRead, bgcStatusCode = 0
         , bgcPayload = "", bgcGrantedMtu = BleMtu 0 }
 
-  , testCase "startFilteredBleScan registers the scan callback" $ do
-      bleState <- newBleState
-      startFilteredBleScan bleState testServiceUuid (\_ -> pure ())
+  , testCase "startFilteredBleScan sends the filters and registers the scan callback" $ do
+      bleState <- newBleState =<< newIORef nullPtr
+      let feed = UUID.fromWords 0x0000FEED 0x00001000 0x80000080 0x5F9B34FB
+          filters = BleScanService testServiceUuid
+            :| [BleScanServiceData feed "\x2A\x63", BleScanManufacturerData (ManufacturerId 76) ""]
+      ((), sent) <- captureStderr (startFilteredBleScan bleState filters (\_ -> pure ()))
+      assertBool sent $ unlines
+        [ "ble_start_scan(filters=service 50DB505C-8AC4-4738-8448-3B1D9CC09CC5"
+        , "service-data 0000feed-0000-1000-8000-00805f9b34fb 2a63"
+        , "manufacturer-data 76 ) -> no-op" ] `isInfixOf` sent
       maybeCallback <- readIORef (blesScanCallback bleState)
       case maybeCallback of
         Nothing -> assertFailure "callback should be Just after startFilteredBleScan"
@@ -936,50 +919,8 @@ dialogTests ffiDialogState = sequentialTestGroup "Dialog" AllFinish
       result <- readIORef ref
       result @?= Just DialogButton1
 
-  , testCase "dispatchDialogResult fires registered callback" $ do
-      ref <- newIORef (Nothing :: Maybe DialogAction)
-      dialogState <- newDialogState
-      modifyIORef' (dsCallbacks dialogState) (\_ ->
-        IntMap.singleton 0 (\action -> writeIORef ref (Just action)))
-      dispatchDialogResult dialogState 0 1  -- button2
-      result <- readIORef ref
-      result @?= Just DialogButton2
-
-  , testCase "dispatchDialogResult with DialogDismissed" $ do
-      ref <- newIORef (Nothing :: Maybe DialogAction)
-      dialogState <- newDialogState
-      modifyIORef' (dsCallbacks dialogState) (\_ ->
-        IntMap.singleton 0 (\action -> writeIORef ref (Just action)))
-      dispatchDialogResult dialogState 0 3  -- dismissed
-      result <- readIORef ref
-      result @?= Just DialogDismissed
-
-  , testCase "dispatchDialogResult removes callback after firing" $ do
-      ref <- newIORef (0 :: Int)
-      dialogState <- newDialogState
-      modifyIORef' (dsCallbacks dialogState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchDialogResult dialogState 0 0
-      count1 <- readIORef ref
-      count1 @?= 1
-      -- Second dispatch for same ID should be a no-op (callback removed)
-      dispatchDialogResult dialogState 0 0
-      count2 <- readIORef ref
-      count2 @?= 1
-
-  , testCase "unknown requestId is silently logged" $ do
-      dialogState <- newDialogState
-      -- Should not throw (logs to stderr)
-      dispatchDialogResult dialogState 999 0
-
-  , testCase "unknown action code is silently logged" $ do
-      ref <- newIORef (0 :: Int)
-      dialogState <- newDialogState
-      modifyIORef' (dsCallbacks dialogState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchDialogResult dialogState 0 42
-      count <- readIORef ref
-      count @?= 0
+  , testCase "dispatchDialogResult fires registered callback" $
+      heardFrom (\requests -> dispatchDialogResult requests 0 1) >>= (@?= [DialogButton2])
 
   , testCase "dialogActionFromInt round-trips" $ do
       dialogActionFromInt 0 @?= Just DialogButton1
@@ -1006,44 +947,13 @@ authSessionTests ffiAuthSessionState = sequentialTestGroup "AuthSession" AllFini
           assertBool "redirect URL contains code param" ("code=DESKTOP_STUB_CODE" `Text.isInfixOf` redirectUrl)
         _ -> assertFailure $ "expected AuthSessionSuccess, got: " ++ show result
 
-  , testCase "dispatchAuthSessionResult fires Success callback with redirect URL" $ do
-      ref <- newIORef (Nothing :: Maybe AuthSessionResult)
-      authState <- newAuthSessionState
-      modifyIORef' (asCallbacks authState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchAuthSessionResult authState 0 0 (Just "myapp://cb?code=abc") Nothing
-      result <- readIORef ref
-      result @?= Just (AuthSessionSuccess "myapp://cb?code=abc")
+  , testCase "dispatchAuthSessionResult fires Success callback with redirect URL" $
+      heardFrom (\requests -> dispatchAuthSessionResult requests 0 0 (Just "myapp://cb?code=abc") Nothing)
+        >>= (@?= [AuthSessionSuccess "myapp://cb?code=abc"])
 
-  , testCase "dispatchAuthSessionResult fires Cancelled callback" $ do
-      ref <- newIORef (Nothing :: Maybe AuthSessionResult)
-      authState <- newAuthSessionState
-      modifyIORef' (asCallbacks authState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchAuthSessionResult authState 0 1 Nothing Nothing
-      result <- readIORef ref
-      result @?= Just AuthSessionCancelled
-
-  , testCase "dispatchAuthSessionResult fires Error callback with message" $ do
-      ref <- newIORef (Nothing :: Maybe AuthSessionResult)
-      authState <- newAuthSessionState
-      modifyIORef' (asCallbacks authState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchAuthSessionResult authState 0 2 Nothing (Just "network error")
-      result <- readIORef ref
-      result @?= Just (AuthSessionError "network error")
-
-  , testCase "callback removed after dispatch (idempotency)" $ do
-      ref <- newIORef (0 :: Int)
-      authState <- newAuthSessionState
-      modifyIORef' (asCallbacks authState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchAuthSessionResult authState 0 0 (Just "myapp://cb") Nothing
-      count1 <- readIORef ref
-      count1 @?= 1
-      dispatchAuthSessionResult authState 0 0 (Just "myapp://cb") Nothing
-      count2 <- readIORef ref
-      count2 @?= 1
+  , testCase "dispatchAuthSessionResult fires Error callback with message" $
+      heardFrom (\requests -> dispatchAuthSessionResult requests 0 2 Nothing (Just "network error"))
+        >>= (@?= [AuthSessionError "network error"])
 
   , testCase "authSessionResultFromInt roundtrips valid codes" $ do
       authSessionResultFromInt 0 (Just "url") Nothing @?= Just (AuthSessionSuccess "url")
@@ -1054,19 +964,6 @@ authSessionTests ffiAuthSessionState = sequentialTestGroup "AuthSession" AllFini
       authSessionResultFromInt 3 Nothing Nothing @?= Nothing
       authSessionResultFromInt (-1) Nothing Nothing @?= Nothing
       authSessionResultFromInt 100 Nothing Nothing @?= Nothing
-
-  , testCase "unknown requestId does not crash" $ do
-      authState <- newAuthSessionState
-      dispatchAuthSessionResult authState 999 0 (Just "url") Nothing
-
-  , testCase "unknown status code does not fire callback" $ do
-      ref <- newIORef (0 :: Int)
-      authState <- newAuthSessionState
-      modifyIORef' (asCallbacks authState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchAuthSessionResult authState 0 42 Nothing Nothing
-      count <- readIORef ref
-      count @?= 0
   ]
 
 locationTests :: TestTree
@@ -1075,7 +972,7 @@ locationTests = testGroup "Location"
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let locationState = acLocationState appCtx
+      let locationState = userLocationState (acUserState appCtx)
       ref <- newIORef (Nothing :: Maybe LocationData)
       startLocationUpdates locationState (\loc -> writeIORef ref (Just loc))
       result <- readIORef ref
@@ -1089,7 +986,7 @@ locationTests = testGroup "Location"
       freeAppContext ctxPtr
 
   , testCase "dispatchLocationUpdate fires callback with correct LocationData" $ do
-      locationState <- newLocationState
+      locationState <- newLocationState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe LocationData)
       writeIORef (lsUpdateCallback locationState) (Just (\loc -> writeIORef ref (Just loc)))
       dispatchLocationUpdate locationState 48.86 2.35 35.0 5.0
@@ -1103,14 +1000,14 @@ locationTests = testGroup "Location"
           ldAccuracy loc @?= 5.0
 
   , testCase "dispatchLocationUpdate with no active listener is no-op" $ do
-      locationState <- newLocationState
+      locationState <- newLocationState =<< newIORef nullPtr
       dispatchLocationUpdate locationState 0.0 0.0 0.0 0.0
 
   , testCase "stopLocationUpdates clears callback" $ do
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let locationState = acLocationState appCtx
+      let locationState = userLocationState (acUserState appCtx)
       startLocationUpdates locationState (\_ -> pure ())
       stopLocationUpdates locationState
       maybeCb <- readIORef (lsUpdateCallback locationState)
@@ -1123,7 +1020,7 @@ locationTests = testGroup "Location"
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let locationState = acLocationState appCtx
+      let locationState = userLocationState (acUserState appCtx)
       refOld <- newIORef (0 :: Int)
       refNew <- newIORef (0 :: Int)
       writeIORef (lsUpdateCallback locationState) (Just (\_ -> modifyIORef' refOld (+ 1)))
@@ -1133,6 +1030,22 @@ locationTests = testGroup "Location"
       oldCount @?= 0
       newCount @?= 1
       freeAppContext ctxPtr
+  ]
+
+notificationTests :: TestTree
+notificationTests = testGroup "Notification"
+  [ testCase "a line's newlines don't make more lines" $ do
+      ((), shown) <- captureStderr $ showNotification Notification
+        { notificationKey = "chat", notificationChannel = "Messages", notificationIcon = "icon"
+        , notificationTitle = "Alice", notificationLines = ["hi", "two\nlines"]
+        , notificationKind = MessageNotification }
+      assertBool shown ("show chat: Alice\nhi\ntwo lines\n" `isInfixOf` shown)
+
+  , testCase "updating a notification is quiet" $ do
+      ((), shown) <- captureStderr $ updateNotification Notification
+        { notificationKey = "chat", notificationChannel = "Messages", notificationIcon = "icon"
+        , notificationTitle = "Alice", notificationLines = ["hi"], notificationKind = MessageNotification }
+      assertBool shown ("show chat: Alice (quietly)\nhi\n" `isInfixOf` shown)
   ]
 
 bottomSheetTests :: BottomSheetState -> TestTree
@@ -1148,35 +1061,14 @@ bottomSheetTests ffiBottomSheetState = sequentialTestGroup "BottomSheet" AllFini
       result <- readIORef ref
       result @?= Just (BottomSheetItemSelected 0)
 
-  , testCase "dispatchBottomSheetResult fires ItemSelected callback" $ do
-      ref <- newIORef (Nothing :: Maybe BottomSheetAction)
-      bottomSheetState <- newBottomSheetState
-      modifyIORef' (bssCallbacks bottomSheetState) (\_ ->
-        IntMap.singleton 0 (\action -> writeIORef ref (Just action)))
-      dispatchBottomSheetResult bottomSheetState 0 2
-      result <- readIORef ref
-      result @?= Just (BottomSheetItemSelected 2)
+  , testCase "an item's newlines don't make more items" $ do
+      ((), shown) <- captureStderr $ showBottomSheet ffiBottomSheetState
+        BottomSheetConfig { bscTitle = "Who", bscItems = ["Alice", "Bob\nthe second"] }
+        (\_ -> pure ())
+      assertBool shown ("items=\"Alice\nBob the second\")" `isInfixOf` shown)
 
-  , testCase "dispatchBottomSheetResult fires Dismissed callback" $ do
-      ref <- newIORef (Nothing :: Maybe BottomSheetAction)
-      bottomSheetState <- newBottomSheetState
-      modifyIORef' (bssCallbacks bottomSheetState) (\_ ->
-        IntMap.singleton 0 (\action -> writeIORef ref (Just action)))
-      dispatchBottomSheetResult bottomSheetState 0 (-1)
-      result <- readIORef ref
-      result @?= Just BottomSheetDismissed
-
-  , testCase "callback removed after dispatch (idempotency)" $ do
-      ref <- newIORef (0 :: Int)
-      bottomSheetState <- newBottomSheetState
-      modifyIORef' (bssCallbacks bottomSheetState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchBottomSheetResult bottomSheetState 0 0
-      count1 <- readIORef ref
-      count1 @?= 1
-      dispatchBottomSheetResult bottomSheetState 0 0
-      count2 <- readIORef ref
-      count2 @?= 1
+  , testCase "dispatchBottomSheetResult fires ItemSelected callback" $
+      heardFrom (\requests -> dispatchBottomSheetResult requests 0 2) >>= (@?= [BottomSheetItemSelected 2])
 
   , testCase "bottomSheetActionFromInt roundtrips valid codes" $ do
       bottomSheetActionFromInt 0 @?= Just (BottomSheetItemSelected 0)
@@ -1187,10 +1079,6 @@ bottomSheetTests ffiBottomSheetState = sequentialTestGroup "BottomSheet" AllFini
   , testCase "bottomSheetActionFromInt rejects invalid codes" $ do
       bottomSheetActionFromInt (-2) @?= Nothing
       bottomSheetActionFromInt (-100) @?= Nothing
-
-  , testCase "unknown requestId does not crash" $ do
-      bottomSheetState <- newBottomSheetState
-      dispatchBottomSheetResult bottomSheetState 999 0
   ]
 
 -- | Tests for the AppContext FFI path.
@@ -1200,7 +1088,7 @@ cameraTests = testGroup "Camera"
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let cameraState = acCameraState appCtx
+      let cameraState = userCameraState (acUserState appCtx)
       ref <- newIORef (Nothing :: Maybe CameraResult)
       capturePhoto cameraState (\result -> writeIORef ref (Just result))
       maybeResult <- readIORef ref
@@ -1221,7 +1109,7 @@ cameraTests = testGroup "Camera"
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let cameraState = acCameraState appCtx
+      let cameraState = userCameraState (acUserState appCtx)
       completionRef <- newIORef (Nothing :: Maybe CameraResult)
       frameCount <- newIORef (0 :: Int)
       audioCount <- newIORef (0 :: Int)
@@ -1241,115 +1129,31 @@ cameraTests = testGroup "Camera"
           crPicture result @?= Nothing
       freeAppContext ctxPtr
 
-  , testCase "dispatchCameraResult fires callback with picture data" $ do
-      cameraState <- newCameraState
-      ref <- newIORef (Nothing :: Maybe CameraResult)
-      modifyIORef' (csCallbacks cameraState)
-        (IntMap.insert 0 (\result -> writeIORef ref (Just result)))
-      let jpegBytes = BS.pack [0xFF, 0xD8, 0xFF, 0xD9]
-      dispatchCameraResult cameraState 0 0
-        (Just jpegBytes) 640 480
-      maybeResult <- readIORef ref
-      case maybeResult of
-        Nothing -> assertFailure "callback should have been fired"
-        Just result -> do
-          crStatus result @?= CameraSuccess
-          case crPicture result of
-            Nothing -> assertFailure "picture should be present"
-            Just pic -> do
-              pictureWidth pic @?= 640
-              pictureHeight pic @?= 480
-              pictureData pic @?= jpegBytes
+  , testCase "dispatchCameraResult fires callback with picture data" $
+      heardFrom (\requests -> dispatchCameraResult requests 0 0 (Just "jpeg") 640 480)
+        >>= (@?= [CameraDone (CameraResult CameraSuccess (Just (Picture 640 480 "jpeg")))])
 
-  , testCase "dispatchCameraResult without image data has no picture" $ do
-      cameraState <- newCameraState
-      ref <- newIORef (Nothing :: Maybe CameraResult)
-      modifyIORef' (csCallbacks cameraState)
-        (IntMap.insert 0 (\result -> writeIORef ref (Just result)))
-      dispatchCameraResult cameraState 0 0
-        Nothing 0 0
-      maybeResult <- readIORef ref
-      case maybeResult of
-        Nothing -> assertFailure "callback should have been fired"
-        Just result -> do
-          crStatus result @?= CameraSuccess
-          crPicture result @?= Nothing
+  , testCase "dispatchCameraResult without image data has no picture" $
+      heardFrom (\requests -> dispatchCameraResult requests 0 0 Nothing 0 0)
+        >>= (@?= [CameraDone (CameraResult CameraSuccess Nothing)])
 
-  , testCase "dispatchCameraResult with error status has no picture" $ do
-      cameraState <- newCameraState
-      ref <- newIORef (Nothing :: Maybe CameraResult)
-      modifyIORef' (csCallbacks cameraState)
-        (IntMap.insert 0 (\result -> writeIORef ref (Just result)))
-      let jpegBytes = BS.pack [0xFF, 0xD8, 0xFF, 0xD9]
-      dispatchCameraResult cameraState 0 4 (Just jpegBytes) 1 1
-      maybeResult <- readIORef ref
-      case maybeResult of
-        Nothing -> assertFailure "callback should have been fired"
-        Just result -> do
-          crStatus result @?= CameraError
-          crPicture result @?= Nothing
+  , testCase "dispatchCameraResult with error status has no picture" $
+      heardFrom (\requests -> dispatchCameraResult requests 0 4 (Just "jpeg") 1 1)
+        >>= (@?= [CameraDone (CameraResult CameraError Nothing)])
 
-  , testCase "dispatchCameraResult with no callback is no-op" $ do
-      cameraState <- newCameraState
-      dispatchCameraResult cameraState 99 0 Nothing 0 0
+  , testCase "dispatchVideoFrame fires frame callback" $
+      heardFrom (\requests -> dispatchVideoFrame requests 0 "jpeg" 320 240) >>= (@?= [CameraFrame (Picture 320 240 "jpeg")])
 
-  , testCase "dispatchVideoFrame fires frame callback" $ do
-      cameraState <- newCameraState
-      ref <- newIORef (Nothing :: Maybe Picture)
-      modifyIORef' (csFrameCallbacks cameraState)
-        (IntMap.insert 0 (\pic -> writeIORef ref (Just pic)))
-      let jpegBytes = BS.pack [0xFF, 0xD8, 0xFF, 0xD9]
-      dispatchVideoFrame cameraState 0 jpegBytes 320 240
-      maybePic <- readIORef ref
-      case maybePic of
-        Nothing -> assertFailure "frame callback should have been fired"
-        Just pic -> do
-          pictureWidth pic @?= 320
-          pictureHeight pic @?= 240
-          pictureData pic @?= jpegBytes
+  , testCase "dispatchAudioChunk fires audio callback" $
+      heardFrom (\requests -> dispatchAudioChunk requests 0 "pcm") >>= (@?= [CameraAudio "pcm"])
 
-  , testCase "dispatchAudioChunk fires audio callback" $ do
-      cameraState <- newCameraState
-      ref <- newIORef (Nothing :: Maybe BS.ByteString)
-      modifyIORef' (csAudioCallbacks cameraState)
-        (IntMap.insert 0 (\chunk -> writeIORef ref (Just chunk)))
-      let pcmBytes = BS.pack [0x00, 0x01, 0x02, 0x03]
-      dispatchAudioChunk cameraState 0 pcmBytes
-      maybeChunk <- readIORef ref
-      case maybeChunk of
-        Nothing -> assertFailure "audio callback should have been fired"
-        Just chunk -> chunk @?= pcmBytes
-
-  , testCase "dispatchCameraResult cleans up frame/audio callbacks" $ do
-      cameraState <- newCameraState
-      modifyIORef' (csCallbacks cameraState)
-        (IntMap.insert 0 (\_ -> pure ()))
-      modifyIORef' (csFrameCallbacks cameraState)
-        (IntMap.insert 0 (\_ -> pure ()))
-      modifyIORef' (csAudioCallbacks cameraState)
-        (IntMap.insert 0 (\_ -> pure ()))
-      dispatchCameraResult cameraState 0 0 Nothing 0 0
-      callbacks <- readIORef (csCallbacks cameraState)
-      IntMap.member 0 callbacks @?= False
-      frameCallbacks <- readIORef (csFrameCallbacks cameraState)
-      IntMap.member 0 frameCallbacks @?= False
-      audioCallbacks <- readIORef (csAudioCallbacks cameraState)
-      IntMap.member 0 audioCallbacks @?= False
-
-  , testCase "capturePhoto assigns incremental request IDs" $ do
-      app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
-      ctxPtr <- newAppContext app
-      appCtx <- derefAppContext ctxPtr
-      let cameraState = acCameraState appCtx
-      idsBefore <- readIORef (csNextId cameraState)
-      idsBefore @?= 0
-      capturePhoto cameraState (\_ -> pure ())
-      idsAfter1 <- readIORef (csNextId cameraState)
-      idsAfter1 @?= 1
-      capturePhoto cameraState (\_ -> pure ())
-      idsAfter2 <- readIORef (csNextId cameraState)
-      idsAfter2 @?= 2
-      freeAppContext ctxPtr
+  , testCase "a video's frames and sound stop with its result" $
+      heardFrom (\requests -> do
+        dispatchVideoFrame requests 0 "jpeg" 1 1
+        dispatchCameraResult requests 0 0 Nothing 0 0
+        dispatchVideoFrame requests 0 "jpeg" 1 1
+        dispatchAudioChunk requests 0 "pcm")
+        >>= (@?= [CameraFrame (Picture 1 1 "jpeg"), CameraDone (CameraResult CameraSuccess Nothing)])
 
   , testCase "cameraStatusFromInt round-trips known codes" $ do
       cameraStatusFromInt 0 @?= Just CameraSuccess
@@ -1364,77 +1168,37 @@ cameraTests = testGroup "Camera"
       cameraSourceToInt CameraBack @?= 0
       cameraSourceToInt CameraFront @?= 1
 
-  , testCase "stopCameraSession is safe when no session active" $ do
-      cameraState <- newCameraState
-      stopCameraSession cameraState
+  , testCase "stopCameraSession is safe when no session active" $
+      stopCameraSession =<< newRequests =<< newIORef nullPtr
   ]
 
 httpTests :: HttpState -> TestTree
 httpTests ffiHttpState = sequentialTestGroup "Http" AllFinish
   [ testCase "desktop stub returns 200 OK on GET" $ do
       ref <- newIORef (Nothing :: Maybe (Either HttpError HttpResponse))
-      let request = HttpRequest
+      let get = HttpRequest
             { hrMethod  = HttpGet
             , hrUrl     = "http://localhost/test"
             , hrHeaders = []
             , hrBody    = BS.empty
             }
-      performRequest ffiHttpState request (\result -> writeIORef ref (Just result))
+      performRequest ffiHttpState get (\result -> writeIORef ref (Just result))
       result <- readIORef ref
       case result of
         Just (Right response) ->
           hrStatusCode response @?= 200
         _ -> assertFailure $ "expected Right HttpResponse, got: " ++ show result
 
-  , testCase "dispatchHttpResult success fires callback with status and body" $ do
-      ref <- newIORef (Nothing :: Maybe (Either HttpError HttpResponse))
-      httpState <- newHttpState
-      modifyIORef' (hsCallbacks httpState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchHttpResult httpState 0 0 200 (Just "Content-Type: text/html\n") (BS.pack [72, 105])
-      result <- readIORef ref
-      case result of
-        Just (Right response) -> do
-          hrStatusCode response @?= 200
-          hrRespBody response @?= BS.pack [72, 105]
-          hrRespHeaders response @?= [("Content-Type", "text/html")]
-        _ -> assertFailure $ "expected Right HttpResponse, got: " ++ show result
+  , testCase "dispatchHttpResult success fires callback with status and body" $
+      heardFrom (\requests -> dispatchHttpResult requests 0 0 200 (Just "Content-Type: text/html\n") "Hi")
+        >>= (@?= [Right (HttpResponse 200 [("Content-Type", "text/html")] "Hi")])
 
-  , testCase "dispatchHttpResult network error fires Left callback" $ do
-      ref <- newIORef (Nothing :: Maybe (Either HttpError HttpResponse))
-      httpState <- newHttpState
-      modifyIORef' (hsCallbacks httpState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchHttpResult httpState 0 1 0 (Just "connection refused") BS.empty
-      result <- readIORef ref
-      result @?= Just (Left (HttpNetworkError "connection refused"))
+  , testCase "dispatchHttpResult network error fires Left callback" $
+      heardFrom (\requests -> dispatchHttpResult requests 0 1 0 (Just "connection refused") "")
+        >>= (@?= [Left (HttpNetworkError "connection refused")])
 
-  , testCase "dispatchHttpResult timeout fires Left callback" $ do
-      ref <- newIORef (Nothing :: Maybe (Either HttpError HttpResponse))
-      httpState <- newHttpState
-      modifyIORef' (hsCallbacks httpState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchHttpResult httpState 0 2 0 Nothing BS.empty
-      result <- readIORef ref
-      result @?= Just (Left HttpTimeout)
-
-  , testCase "callback removed after dispatch (idempotency)" $ do
-      ref <- newIORef (0 :: Int)
-      httpState <- newHttpState
-      modifyIORef' (hsCallbacks httpState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchHttpResult httpState 0 0 200 Nothing BS.empty
-      count1 <- readIORef ref
-      count1 @?= 1
-      -- Second dispatch for same ID should be a no-op (callback removed)
-      dispatchHttpResult httpState 0 0 200 Nothing BS.empty
-      count2 <- readIORef ref
-      count2 @?= 1
-
-  , testCase "unknown requestId does not crash" $ do
-      httpState <- newHttpState
-      -- Should not throw (logs to stderr)
-      dispatchHttpResult httpState 999 0 200 Nothing BS.empty
+  , testCase "dispatchHttpResult timeout fires Left callback" $
+      heardFrom (\requests -> dispatchHttpResult requests 0 2 0 Nothing "") >>= (@?= [Left HttpTimeout])
 
   , testCase "header serialization round-trips" $ do
       let headers = [("Content-Type", "application/json"), ("Authorization", "Bearer tok123")]
@@ -1459,7 +1223,7 @@ networkStatusTests = testGroup "NetworkStatus"
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let networkStatusState = acNetworkStatusState appCtx
+      let networkStatusState = userNetworkStatusState (acUserState appCtx)
       ref <- newIORef (Nothing :: Maybe NetworkStatus)
       startNetworkMonitoring networkStatusState (\status -> writeIORef ref (Just status))
       result <- readIORef ref
@@ -1471,7 +1235,7 @@ networkStatusTests = testGroup "NetworkStatus"
       freeAppContext ctxPtr
 
   , testCase "dispatchNetworkStatusChange fires callback with correct data" $ do
-      networkStatusState <- newNetworkStatusState
+      networkStatusState <- newNetworkStatusState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe NetworkStatus)
       writeIORef (nssUpdateCallback networkStatusState) (Just (\status -> writeIORef ref (Just status)))
       dispatchNetworkStatusChange networkStatusState 1 2
@@ -1483,14 +1247,14 @@ networkStatusTests = testGroup "NetworkStatus"
           nsTransport status @?= TransportCellular
 
   , testCase "dispatchNetworkStatusChange with no active listener is no-op" $ do
-      networkStatusState <- newNetworkStatusState
+      networkStatusState <- newNetworkStatusState =<< newIORef nullPtr
       dispatchNetworkStatusChange networkStatusState 1 1
 
   , testCase "stopNetworkMonitoring clears callback" $ do
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let networkStatusState = acNetworkStatusState appCtx
+      let networkStatusState = userNetworkStatusState (acUserState appCtx)
       startNetworkMonitoring networkStatusState (\_ -> pure ())
       stopNetworkMonitoring networkStatusState
       maybeCb <- readIORef (nssUpdateCallback networkStatusState)
@@ -1503,7 +1267,7 @@ networkStatusTests = testGroup "NetworkStatus"
       app <- makeSimpleApp (\_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing }))
       ctxPtr <- newAppContext app
       appCtx <- derefAppContext ctxPtr
-      let networkStatusState = acNetworkStatusState appCtx
+      let networkStatusState = userNetworkStatusState (acUserState appCtx)
       refOld <- newIORef (0 :: Int)
       refNew <- newIORef (0 :: Int)
       writeIORef (nssUpdateCallback networkStatusState) (Just (\_ -> modifyIORef' refOld (+ 1)))
@@ -1524,7 +1288,7 @@ networkStatusTests = testGroup "NetworkStatus"
       networkTransportFromInt (-1) @?= TransportOther
 
   , testCase "disconnected status sets nsConnected to False" $ do
-      networkStatusState <- newNetworkStatusState
+      networkStatusState <- newNetworkStatusState =<< newIORef nullPtr
       ref <- newIORef (Nothing :: Maybe NetworkStatus)
       writeIORef (nssUpdateCallback networkStatusState) (Just (\status -> writeIORef ref (Just status)))
       dispatchNetworkStatusChange networkStatusState 0 0
@@ -1565,54 +1329,20 @@ platformSignInTests ffiPlatformSignInState = sequentialTestGroup "PlatformSignIn
           assertBool "email present" (sicEmail cred /= Nothing)
         _ -> assertFailure $ "expected SignInSuccess with Google credentials, got: " ++ show result
 
-  , testCase "dispatchPlatformSignInResult fires Success callback" $ do
-      ref <- newIORef (Nothing :: Maybe SignInResult)
-      signInState <- newPlatformSignInState
-      modifyIORef' (psiCallbacks signInState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchPlatformSignInResult signInState 0 0
-        (Just "token123") (Just "user-42") (Just "user@example.com") (Just "Test User") 0
-      result <- readIORef ref
-      case result of
-        Just (SignInSuccess cred) -> do
-          sicIdentityToken cred @?= Just "token123"
-          sicUserId cred @?= "user-42"
-          sicEmail cred @?= Just "user@example.com"
-          sicFullName cred @?= Just "Test User"
-          sicProvider cred @?= AppleSignIn
-        _ -> assertFailure $ "expected SignInSuccess, got: " ++ show result
+  , testCase "dispatchPlatformSignInResult fires Success callback" $
+      heardFrom (\requests -> dispatchPlatformSignInResult requests 0 0
+        (Just "token123") (Just "user-42") (Just "user@example.com") (Just "Test User") 0)
+        >>= (@?= [SignInSuccess SignInCredential
+              { sicIdentityToken = Just "token123"
+              , sicUserId = "user-42"
+              , sicEmail = Just "user@example.com"
+              , sicFullName = Just "Test User"
+              , sicProvider = AppleSignIn
+              }])
 
-  , testCase "dispatchPlatformSignInResult fires Cancelled callback" $ do
-      ref <- newIORef (Nothing :: Maybe SignInResult)
-      signInState <- newPlatformSignInState
-      modifyIORef' (psiCallbacks signInState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchPlatformSignInResult signInState 0 1 Nothing Nothing Nothing Nothing 0
-      result <- readIORef ref
-      result @?= Just SignInCancelled
-
-  , testCase "dispatchPlatformSignInResult fires Error callback with message" $ do
-      ref <- newIORef (Nothing :: Maybe SignInResult)
-      signInState <- newPlatformSignInState
-      modifyIORef' (psiCallbacks signInState) (\_ ->
-        IntMap.singleton 0 (\result -> writeIORef ref (Just result)))
-      dispatchPlatformSignInResult signInState 0 2 Nothing Nothing Nothing (Just "auth failed") 0
-      result <- readIORef ref
-      result @?= Just (SignInError "auth failed")
-
-  , testCase "callback removed after dispatch (idempotency)" $ do
-      ref <- newIORef (0 :: Int)
-      signInState <- newPlatformSignInState
-      modifyIORef' (psiCallbacks signInState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchPlatformSignInResult signInState 0 0
-        (Just "tok") (Just "uid") Nothing Nothing 0
-      count1 <- readIORef ref
-      count1 @?= 1
-      dispatchPlatformSignInResult signInState 0 0
-        (Just "tok") (Just "uid") Nothing Nothing 0
-      count2 <- readIORef ref
-      count2 @?= 1
+  , testCase "dispatchPlatformSignInResult fires Error callback with message" $
+      heardFrom (\requests -> dispatchPlatformSignInResult requests 0 2 Nothing Nothing Nothing (Just "auth failed") 0)
+        >>= (@?= [SignInError "auth failed"])
 
   , testCase "signInResultFromInt roundtrips valid codes" $ do
       case signInResultFromInt 0 (Just "tok") (Just "uid") Nothing Nothing 0 of
@@ -1631,18 +1361,65 @@ platformSignInTests ffiPlatformSignInState = sequentialTestGroup "PlatformSignIn
       providerFromInt (providerToInt GoogleSignIn) @?= Just GoogleSignIn
       providerFromInt 99 @?= Nothing
       providerFromInt (-1) @?= Nothing
-
-  , testCase "unknown requestId does not crash" $ do
-      signInState <- newPlatformSignInState
-      dispatchPlatformSignInResult signInState 999 0
-        (Just "tok") (Just "uid") Nothing Nothing 0
-
-  , testCase "unknown status code does not fire callback" $ do
-      ref <- newIORef (0 :: Int)
-      signInState <- newPlatformSignInState
-      modifyIORef' (psiCallbacks signInState) (\_ ->
-        IntMap.singleton 0 (\_ -> modifyIORef' ref (+ 1)))
-      dispatchPlatformSignInResult signInState 0 42 Nothing Nothing Nothing Nothing 0
-      count <- readIORef ref
-      count @?= 0
   ]
+
+-- | Only the microphone is allowed here. Everything else is missing.
+absentTests :: TestTree
+absentTests = sequentialTestGroup "A platform without features" AllFinish
+  [ testCase "says that it has none" $ do
+      onlyMicrophone
+      said <- newIORef []
+      let say :: Show a => a -> IO ()
+          say result = modifyIORef' said (show result :)
+      app <- testApp
+      withAppContext app $ \ptr -> do
+        user <- acUserState <$> derefAppContext ptr
+        requestPermission (userPermissionState user) PermissionMicrophone say
+        requestPermission (userPermissionState user) PermissionLocation say
+        checkPermission PermissionLocation >>= say
+        startLocationUpdates (userLocationState user) say
+        startNetworkMonitoring (userNetworkStatusState user) say
+        checkBleAdapter >>= say
+        performRequest (userHttpState user) (HttpRequest HttpGet "http://localhost/" [] BS.empty) say
+        startAuthSession (userAuthSessionState user) "http://localhost/" "app" say
+        startPlatformSignIn (userPlatformSignInState user) AppleSignIn say
+        capturePhoto (userCameraState user) say
+        startVideoCapture (userCameraState user) say say say
+        secureStorageWrite (userSecureStorageState user) "key" "value" say
+        secureStorageRead (userSecureStorageState user) "key" (curry say)
+        secureStorageDelete (userSecureStorageState user) "key" say
+      answers <- reverse <$> readIORef said
+      answers @?=
+        [ "PermissionGranted"
+        , "PermissionDenied"
+        , "PermissionDenied"
+        , "BleAdapterUnsupported"
+        , "Left (HttpNetworkError \"This platform has no HTTP\")"
+        , "AuthSessionError \"This platform has no sign-in pages\""
+        , "SignInError \"This platform has no sign-in\""
+        , "CameraResult {crStatus = CameraUnavailable, crPicture = Nothing}"
+        , "CameraResult {crStatus = CameraUnavailable, crPicture = Nothing}"
+        , "StorageError"
+        , "(StorageError,Nothing)"
+        , "StorageError"
+        ]
+  , testCase "shows the end of an animation at once" $ do
+      onlyMicrophone
+      let padded n = defaultStyle { wsPadding = Just n }
+      app <- makeSimpleApp (\_ -> pure (column [Animated (linearAnimation 5 (padded 1) (padded 2)) (text "a")]))
+      withAppContext app $ \ptr -> do
+        ((), out) <- captureStderr (haskellRenderUI ptr)
+        length (filter ("createNode" `isInfixOf`) (lines out)) @?= 2
+        map (last . words) (filter ("prop=1," `isInfixOf`) (lines out)) @?= ["value=1.00)", "value=2.00)"]
+        context <- derefAppContext ptr
+        readIORef (ansTweens (userAnimationState (acUserState context))) >>= assertBool "should have ended" . IntMap.null
+  , testCase "ignores notifications" $ do
+      onlyMicrophone
+      (allowed, out) <- captureStderr $
+        cancelNotification "chat" *> ((,) <$> notificationsAllowed <*> fullScreenAllowed)
+      allowed @?= (True, True)
+      assertBool out (not ("NotificationBridge" `isInfixOf` out))
+  ]
+  where onlyMicrophone = c_registerAbsent (2 ^ permissionToInt PermissionMicrophone)
+
+foreign import ccall "hatter_register_absent" c_registerAbsent :: Word32 -> IO ()

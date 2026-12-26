@@ -5,8 +5,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | BLE (Bluetooth Low Energy) API for mobile platforms.
 --
--- Provides adapter status check, start\/stop scan (optionally filtered
--- by service UUID), GATT connection management, and GATT operations:
+-- Provides adapter status check, start\/stop scan (optionally with
+-- filters), GATT connection management, and GATT operations:
 -- service discovery, characteristic read\/write, notification
 -- subscriptions and MTU negotiation.  Scan results, connection events
 -- and notifications are delivered via streaming callbacks (multiple
@@ -55,6 +55,7 @@ module Hatter.Ble
   , bleCharacteristicPropertiesToBits
   , checkBleAdapter
   , startBleScan
+  , BleScanFilter(..)
   , startFilteredBleScan
   , stopBleScan
   , connectBleDevice
@@ -77,17 +78,22 @@ import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+import Data.List.NonEmpty (NonEmpty, toList)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.String (IsString)
-import Data.Text (Text, pack, toLower, unpack)
+import Data.Text (Text, intercalate, pack, toLower)
+import Data.UUID.Types qualified as UUID
 import Data.Word (Word8)
-import Foreign.C.String (CString, peekCString, withCString)
+import Foreign.C.String (CString)
 import Foreign.C.Types (CInt(..))
-import Foreign.Marshal.Utils (maybeWith)
-import Foreign.Ptr (Ptr, castPtr, nullPtr)
+import Foreign.Ptr (Ptr)
 import Hatter.BleAdvertisement
-import System.IO (hPutStrLn, stderr)
+import Hatter.Lifecycle (platformLog)
+import Hatter.Marshal (peekBytes, peekMaybeText, withMaybeText, withText)
+import Hatter.Requests (Context)
+import Text.Printf (printf)
 import Unwitch.Convert.CInt qualified as CInt
 import Unwitch.Convert.Int qualified as Int
 
@@ -277,28 +283,23 @@ data BleState = BleState
       :: IORef (Map BleCharacteristicKey (BleCharacteristicValue -> IO ()))
     -- ^ Per-characteristic notification callbacks, registered by
     -- 'subscribeBleCharacteristic'.
-  , blesContextPtr   :: IORef (Ptr ())
-    -- ^ Opaque context pointer passed to the C bridge.
-    -- Set by 'AppContext.newAppContext' after the 'StablePtr' is created.
+  , blesContext :: Context
   }
 
 -- | Create a fresh 'BleState' with no active scan, connection or
--- GATT operation.  The context pointer is initially null and must be
--- set via 'blesContextPtr' before calling anything that talks to the
--- platform.
-newBleState :: IO BleState
-newBleState = do
+-- GATT operation.
+newBleState :: Context -> IO BleState
+newBleState app = do
   scanCallback          <- newIORef Nothing
   connectionCallback    <- newIORef Nothing
   gattPending           <- newIORef Nothing
   notificationCallbacks <- newIORef Map.empty
-  contextPtr            <- newIORef nullPtr
   pure BleState
     { blesScanCallback          = scanCallback
     , blesConnectionCallback    = connectionCallback
     , blesGattPending           = gattPending
     , blesNotificationCallbacks = notificationCallbacks
-    , blesContextPtr            = contextPtr
+    , blesContext               = app
     }
 
 -- | Convert a C bridge adapter status code to 'BleAdapterStatus'.
@@ -398,7 +399,7 @@ checkBleAdapter = do
   case bleAdapterStatusFromInt result of
     Just status -> pure status
     Nothing     -> do
-      hPutStrLn stderr $ "checkBleAdapter: unknown status code " ++ show result
+      platformLog ("checkBleAdapter: unknown status code " <> pack (show result))
       pure BleAdapterUnsupported
 
 -- | Start an unfiltered BLE scan. Stops any existing scan first, then
@@ -408,23 +409,40 @@ startBleScan :: BleState -> (BleScanResult -> IO ()) -> IO ()
 startBleScan bleState callback =
   startBleScanInternal bleState Nothing callback
 
--- | Start a BLE scan that only reports devices advertising the given
--- service UUID.  Otherwise identical to 'startBleScan'.
-startFilteredBleScan :: BleState -> BleServiceUuid -> (BleScanResult -> IO ()) -> IO ()
-startFilteredBleScan bleState serviceUuid callback =
-  startBleScanInternal bleState (Just serviceUuid) callback
+-- | A filter for a BLE scan.
+data BleScanFilter
+  = BleScanService BleServiceUuid
+    -- ^ The device advertises this service.
+  | BleScanServiceData UUID ByteString
+    -- ^ It advertises data for this service that starts with these bytes.
+  | BleScanManufacturerData ManufacturerId ByteString
+    -- ^ It advertises data of this manufacturer that starts with these bytes.
+  deriving (Show, Eq)
+
+-- | Start a BLE scan that only reports devices matching at least one of the
+-- filters. Otherwise identical to 'startBleScan'. If iOS apps filter by data, they
+-- can't scan in the background.
+startFilteredBleScan :: BleState -> NonEmpty BleScanFilter -> (BleScanResult -> IO ()) -> IO ()
+startFilteredBleScan bleState filters callback =
+  startBleScanInternal bleState (Just (intercalate "\n" (map line (toList filters)))) callback
+  where
+    line = \case
+      BleScanService (BleServiceUuid uuid) -> "service " <> uuid
+      BleScanServiceData uuid start -> "service-data " <> UUID.toText uuid <> " " <> hex start
+      BleScanManufacturerData (ManufacturerId maker) start ->
+        "manufacturer-data " <> pack (show maker) <> " " <> hex start
+    hex = pack . concatMap (printf "%02x") . BS.unpack
 
 -- | Shared implementation of the scan starters.
-startBleScanInternal :: BleState -> Maybe BleServiceUuid -> (BleScanResult -> IO ()) -> IO ()
-startBleScanInternal bleState maybeServiceUuid callback = do
+startBleScanInternal :: BleState -> Maybe Text -> (BleScanResult -> IO ()) -> IO ()
+startBleScanInternal bleState filters callback = do
   -- Stop any existing scan first
   c_bleStopScan
   -- Register the new callback
   writeIORef (blesScanCallback bleState) (Just callback)
   -- Start scanning via C bridge
-  ctx <- readIORef (blesContextPtr bleState)
-  maybeWith (withCString . unpack . unBleServiceUuid) maybeServiceUuid
-    (c_bleStartScan ctx)
+  ctx <- readIORef (blesContext bleState)
+  withMaybeText filters (c_bleStartScan ctx)
 
 -- | Stop a running BLE scan. Clears the callback so that any
 -- late-arriving results are silently dropped.
@@ -444,8 +462,8 @@ stopBleScan bleState = do
 connectBleDevice :: BleState -> BleDeviceAddress -> (BleConnectionEvent -> IO ()) -> IO ()
 connectBleDevice bleState address callback = do
   writeIORef (blesConnectionCallback bleState) (Just callback)
-  ctx <- readIORef (blesContextPtr bleState)
-  withCString (unpack (unBleDeviceAddress address)) (c_bleConnect ctx)
+  ctx <- readIORef (blesContext bleState)
+  withText (unBleDeviceAddress address) (c_bleConnect ctx)
 
 -- | Disconnect the active BLE connection. The registered connection
 -- callback stays in place so the resulting 'BleConnectionClosed'
@@ -482,7 +500,7 @@ discoverBleServices bleState callback = do
   startBleGattOperation bleState
     (PendingBleDiscover accumulator callback)
     (callback . Left)
-    (do ctx <- readIORef (blesContextPtr bleState)
+    (do ctx <- readIORef (blesContext bleState)
         c_bleDiscoverServices ctx)
 
 -- | Read a characteristic's value.
@@ -496,9 +514,9 @@ readBleCharacteristic bleState serviceUuid characteristicUuid callback =
   startBleGattOperation bleState
     (PendingBleRead callback)
     (callback . Left)
-    (do ctx <- readIORef (blesContextPtr bleState)
-        withCString (unpack (unBleServiceUuid serviceUuid)) $ \cService ->
-          withCString (unpack (unBleCharacteristicUuid characteristicUuid)) $ \cCharacteristic ->
+    (do ctx <- readIORef (blesContext bleState)
+        withText (unBleServiceUuid serviceUuid) $ \cService ->
+          withText (unBleCharacteristicUuid characteristicUuid) $ \cCharacteristic ->
             c_bleReadCharacteristic ctx cService cCharacteristic)
 
 -- | Write a characteristic's value.  'BleWriteWithoutResponse'
@@ -517,9 +535,9 @@ writeBleCharacteristic bleState serviceUuid characteristicUuid writeMode payload
   startBleGattOperation bleState
     (PendingBleWrite callback)
     (callback . Left)
-    (do ctx <- readIORef (blesContextPtr bleState)
-        withCString (unpack (unBleServiceUuid serviceUuid)) $ \cService ->
-          withCString (unpack (unBleCharacteristicUuid characteristicUuid)) $ \cCharacteristic ->
+    (do ctx <- readIORef (blesContext bleState)
+        withText (unBleServiceUuid serviceUuid) $ \cService ->
+          withText (unBleCharacteristicUuid characteristicUuid) $ \cCharacteristic ->
             BS.useAsCStringLen (unBleCharacteristicValue payload) $ \(cPayload, payloadLength) -> do
               cLength <- case Int.toCInt payloadLength of
                 Just converted -> pure converted
@@ -555,9 +573,9 @@ subscribeBleCharacteristic bleState serviceUuid characteristicUuid onNotificatio
     (\gattError -> do
         modifyIORef' (blesNotificationCallbacks bleState) (Map.delete key)
         onSubscribed (Left gattError))
-    (do ctx <- readIORef (blesContextPtr bleState)
-        withCString (unpack (unBleServiceUuid serviceUuid)) $ \cService ->
-          withCString (unpack (unBleCharacteristicUuid characteristicUuid)) $ \cCharacteristic ->
+    (do ctx <- readIORef (blesContext bleState)
+        withText (unBleServiceUuid serviceUuid) $ \cService ->
+          withText (unBleCharacteristicUuid characteristicUuid) $ \cCharacteristic ->
             c_bleSetCharacteristicNotification ctx cService cCharacteristic 1)
 
 -- | Stop receiving notifications for a characteristic.  The
@@ -572,9 +590,9 @@ unsubscribeBleCharacteristic bleState serviceUuid characteristicUuid callback =
   startBleGattOperation bleState
     (PendingBleUnsubscribe (bleCharacteristicKey serviceUuid characteristicUuid) callback)
     (callback . Left)
-    (do ctx <- readIORef (blesContextPtr bleState)
-        withCString (unpack (unBleServiceUuid serviceUuid)) $ \cService ->
-          withCString (unpack (unBleCharacteristicUuid characteristicUuid)) $ \cCharacteristic ->
+    (do ctx <- readIORef (blesContext bleState)
+        withText (unBleServiceUuid serviceUuid) $ \cService ->
+          withText (unBleCharacteristicUuid characteristicUuid) $ \cCharacteristic ->
             c_bleSetCharacteristicNotification ctx cService cCharacteristic 0)
 
 -- | Negotiate a larger ATT MTU.  Android asks the peripheral for the
@@ -590,7 +608,7 @@ requestBleMtu bleState mtu callback =
   startBleGattOperation bleState
     (PendingBleMtu callback)
     (callback . Left)
-    (do ctx <- readIORef (blesContextPtr bleState)
+    (do ctx <- readIORef (blesContext bleState)
         cMtu <- case Int.toCInt (unBleMtu mtu) of
           Just converted -> pure converted
           Nothing -> error $ "requestBleMtu: MTU " ++ show mtu ++ " exceeds CInt"
@@ -607,24 +625,18 @@ dispatchBleScanResult bleState cName cAddr cRssi advPtr advLength = do
   case maybeCallback of
     Nothing -> pure ()  -- No active scan, drop result
     Just callback -> do
-      nameStr <- if cName == nullPtr
-        then pure ""
-        else pack <$> peekCString cName
-      addrStr <- if cAddr == nullPtr
-        then pure ""
-        else pack <$> peekCString cAddr
-      advertisementBytes <- if advPtr == nullPtr || advLength <= 0
-        then pure BS.empty
-        else BS.packCStringLen (castPtr advPtr, CInt.toInt advLength)
+      nameStr <- fromMaybe "" <$> peekMaybeText cName
+      addrStr <- fromMaybe "" <$> peekMaybeText cAddr
+      advertisementBytes <- peekBytes advPtr advLength
       let parsedAdvertisement = parseBleAdvertisement advertisementBytes
       -- Log defects loudly (what, why and where, including which
       -- device sent them) but still deliver the scan result: a
       -- garbled advertisement must never hide the device.
       case parsedAdvertisement of
-        Left withErrors -> hPutStrLn stderr
+        Left withErrors -> platformLog
           ("dispatchBleScanResult: malformed advertisement from "
-            ++ unpack addrStr ++ ": "
-            ++ show (advertisementParseErrors withErrors))
+            <> addrStr <> ": "
+            <> pack (show (advertisementParseErrors withErrors)))
         Right _ -> pure ()
       callback BleScanResult
         { bsrDeviceName    = nameStr
@@ -645,9 +657,9 @@ dispatchBleConnectionEvent :: BleState -> BleConnectionEvent -> IO ()
 dispatchBleConnectionEvent bleState event = do
   maybeCallback <- readIORef (blesConnectionCallback bleState)
   case maybeCallback of
-    Nothing -> hPutStrLn stderr $
-      "dispatchBleConnectionEvent: received " ++ show event
-      ++ " without an active connection callback"
+    Nothing -> platformLog $
+      "dispatchBleConnectionEvent: received " <> pack (show event)
+      <> " without an active connection callback"
     Just callback -> callback event
 
 -- | Record one characteristic streamed by the platform during a
@@ -659,12 +671,12 @@ dispatchBleCharacteristicDiscovered bleState discovered = do
   case pending of
     Just (PendingBleDiscover accumulator _) ->
       modifyIORef' accumulator (discovered :)
-    Just _ -> hPutStrLn stderr $
-      "dispatchBleCharacteristicDiscovered: received " ++ show discovered
-      ++ " while a non-discovery operation is pending"
-    Nothing -> hPutStrLn stderr $
-      "dispatchBleCharacteristicDiscovered: received " ++ show discovered
-      ++ " without a pending discovery"
+    Just _ -> platformLog $
+      "dispatchBleCharacteristicDiscovered: received " <> pack (show discovered)
+      <> " while a non-discovery operation is pending"
+    Nothing -> platformLog $
+      "dispatchBleCharacteristicDiscovered: received " <> pack (show discovered)
+      <> " without a pending discovery"
 
 -- | Fail whichever operation is pending with the given error.
 failPendingBleGattOperation :: PendingBleGattOperation -> BleGattError -> IO ()
@@ -689,16 +701,16 @@ dispatchBleGattCompletion bleState completion = do
   pending <- readIORef (blesGattPending bleState)
   writeIORef (blesGattPending bleState) Nothing
   case pending of
-    Nothing -> hPutStrLn stderr $
-      "dispatchBleGattCompletion: received " ++ show completion
-      ++ " without a pending operation"
+    Nothing -> platformLog $
+      "dispatchBleGattCompletion: received " <> pack (show completion)
+      <> " without a pending operation"
     Just pendingOperation ->
       if pendingBleGattOperationKind pendingOperation /= bgcOperation completion
         then do
-          hPutStrLn stderr $
-            "dispatchBleGattCompletion: received " ++ show (bgcOperation completion)
-            ++ " while " ++ show (pendingBleGattOperationKind pendingOperation)
-            ++ " was pending"
+          platformLog $
+            "dispatchBleGattCompletion: received " <> pack (show (bgcOperation completion))
+            <> " while " <> pack (show (pendingBleGattOperationKind pendingOperation))
+            <> " was pending"
           failPendingBleGattOperation pendingOperation (BleGattFailed (-2))
         else completePendingBleGattOperation bleState pendingOperation completion
 
@@ -759,10 +771,10 @@ dispatchBleNotification
 dispatchBleNotification bleState serviceUuid characteristicUuid payload = do
   callbacks <- readIORef (blesNotificationCallbacks bleState)
   case Map.lookup (bleCharacteristicKey serviceUuid characteristicUuid) callbacks of
-    Nothing -> hPutStrLn stderr $
+    Nothing -> platformLog $
       "dispatchBleNotification: notification for "
-      ++ show (serviceUuid, characteristicUuid)
-      ++ " without a registered callback"
+      <> pack (show (serviceUuid, characteristicUuid))
+      <> " without a registered callback"
     Just callback -> callback payload
 
 -- | FFI import: check BLE adapter status via the C bridge.
@@ -770,7 +782,7 @@ foreign import ccall "ble_check_adapter"
   c_bleCheckAdapter :: IO CInt
 
 -- | FFI import: start BLE scan via the C bridge.  The second argument
--- is a service UUID filter, or null for an unfiltered scan.
+-- has the filters, or is null for an unfiltered scan.
 foreign import ccall "ble_start_scan"
   c_bleStartScan :: Ptr () -> CString -> IO ()
 

@@ -24,7 +24,8 @@ where
 
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Foreign.C.Types (CInt(..))
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Ptr (Ptr)
+import Hatter.Requests (Context)
 
 -- | Transport type of the active network connection.
 data NetworkTransport
@@ -47,22 +48,14 @@ data NetworkStatus = NetworkStatus
 data NetworkStatusState = NetworkStatusState
   { nssUpdateCallback :: IORef (Maybe (NetworkStatus -> IO ()))
     -- ^ Active network status callback, or 'Nothing' if not listening.
-  , nssContextPtr     :: IORef (Ptr ())
-    -- ^ Opaque context pointer passed to the C bridge.
-    -- Set by 'AppContext.newAppContext' after the 'StablePtr' is created.
+  , nssContext        :: Context
   }
 
 -- | Create a fresh 'NetworkStatusState' with no active listener.
--- The context pointer is initially null and must be set via
--- 'nssContextPtr' before calling 'startNetworkMonitoring'.
-newNetworkStatusState :: IO NetworkStatusState
-newNetworkStatusState = do
+newNetworkStatusState :: Context -> IO NetworkStatusState
+newNetworkStatusState app = do
   updateCallback <- newIORef Nothing
-  contextPtr     <- newIORef nullPtr
-  pure NetworkStatusState
-    { nssUpdateCallback = updateCallback
-    , nssContextPtr     = contextPtr
-    }
+  pure NetworkStatusState { nssUpdateCallback = updateCallback, nssContext = app }
 
 -- | Start receiving network status updates. Stops any existing listener
 -- first, then registers the callback and calls the C bridge. The callback
@@ -75,7 +68,7 @@ startNetworkMonitoring networkStatusState callback = do
   -- Register the new callback
   writeIORef (nssUpdateCallback networkStatusState) (Just callback)
   -- Start monitoring via C bridge
-  ctx <- readIORef (nssContextPtr networkStatusState)
+  ctx <- readIORef (nssContext networkStatusState)
   c_networkStatusStartMonitoring ctx
 
 -- | Stop receiving network status updates. Clears the callback so that

@@ -13,39 +13,85 @@
  */
 
 #import <CoreBluetooth/CoreBluetooth.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "BleBridge.h"
 
 #define LOG_TAG "BleBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI exports (dispatch results back to Haskell callbacks) */
-extern void haskellOnBleScanResult(void *ctx, const char *name, const char *address, int32_t rssi,
-                                   const uint8_t *advertisement, int32_t advertisement_length);
-extern void haskellOnBleConnectionEvent(void *ctx, int32_t event);
-extern void haskellOnBleCharacteristicDiscovered(void *ctx, const char *serviceUuid,
-                                                 const char *characteristicUuid,
-                                                 int32_t properties);
-extern void haskellOnBleGattResult(void *ctx, int32_t operation, int32_t status,
-                                   const uint8_t *data, int32_t length);
-extern void haskellOnBleNotification(void *ctx, const char *serviceUuid,
-                                     const char *characteristicUuid,
-                                     const uint8_t *data, int32_t length);
+#include "LogIOS.h"
 
 /* ---- Module-level state (declared before use in delegate methods) ---- */
 
 static BOOL g_scanning_requested = NO;
-/* Service UUID filter for a scan requested before the manager was
- * ready; nil means unfiltered. */
-static NSArray<CBUUID *> *g_scan_filter = nil;
+/* The filters of the scan (see ble_start_scan). nil means unfiltered. */
+static NSArray<NSString *> *g_scan_filters = nil;
 
 /* Generic nonzero status for GATT failures that happen before the
  * platform stack is involved (not connected, characteristic missing,
  * simulator).  Mirrors Android's GATT_FAILURE. */
 #define IOS_GATT_FAILURE 0x101
+
+/* ---- Scan filters ---- */
+
+/* Get the services to scan for. Apple can't filter by anything else. For other
+ * filters, we scan for all devices (nil) and check their advertisements. */
+static NSArray<CBUUID *> *scan_services(void)
+{
+    NSMutableArray<CBUUID *> *services = [NSMutableArray array];
+    for (NSString *filter in g_scan_filters) {
+        if (![filter hasPrefix:@"service "]) {
+            return nil;
+        }
+        [services addObject:[CBUUID UUIDWithString:[filter substringFromIndex:@"service ".length]]];
+    }
+    return g_scan_filters ? services : nil;
+}
+
+/* Check whether there is data and it starts with these bytes in hex. */
+static BOOL starts_with(NSData *data, NSString *hex)
+{
+    NSMutableString *start = [NSMutableString string];
+    const uint8_t *bytes = data.bytes;
+    for (NSUInteger i = 0; i < data.length && start.length < hex.length; i++) {
+        [start appendFormat:@"%02x", bytes[i]];
+    }
+    return data && [start isEqualToString:hex];
+}
+
+static BOOL matches_filter(NSDictionary<NSString *, id> *advertisement, NSArray<NSString *> *words)
+{
+    if ([words[0] isEqualToString:@"manufacturer-data"]) {
+        /* The data starts with the ID in little-endian. */
+        const int maker = words[1].intValue;
+        return starts_with(advertisement[CBAdvertisementDataManufacturerDataKey],
+                           [NSString stringWithFormat:@"%02x%02x%@", maker & 0xFF, maker >> 8, words[2]]);
+    }
+    CBUUID *service = [CBUUID UUIDWithString:words[1]];
+    if ([words[0] isEqualToString:@"service"]) {
+        return [advertisement[CBAdvertisementDataServiceUUIDsKey] containsObject:service]
+            || [advertisement[CBAdvertisementDataOverflowServiceUUIDsKey] containsObject:service];
+    }
+    NSDictionary<CBUUID *, NSData *> *data = advertisement[CBAdvertisementDataServiceDataKey];
+    for (CBUUID *uuid in data) {
+        if ([uuid isEqual:service] && starts_with(data[uuid], words[2])) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+/* Check whether the app wants to hear about a device. */
+static BOOL wanted(NSDictionary<NSString *, id> *advertisement)
+{
+    if (!g_scan_filters || scan_services()) {
+        return YES;
+    }
+    for (NSString *filter in g_scan_filters) {
+        if (matches_filter(advertisement, [filter componentsSeparatedByString:@" "])) {
+            return YES;
+        }
+    }
+    return NO;
+}
 
 /* ---- Scan + connection + GATT delegate ---- */
 
@@ -89,7 +135,7 @@ static NSArray<CBUUID *> *g_scan_filter = nil;
     LOGI("CBCentralManager state: %ld", (long)central.state);
     /* If scanning was requested before the manager was ready, start now */
     if (central.state == CBManagerStatePoweredOn && g_scanning_requested) {
-        [central scanForPeripheralsWithServices:g_scan_filter
+        [central scanForPeripheralsWithServices:scan_services()
                                         options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @NO}];
         LOGI("BLE scan started (deferred)");
     }
@@ -154,16 +200,18 @@ static NSData *encodeAdvertisementData(NSDictionary<NSString *, id> *advertiseme
  didDiscoverPeripheral:(CBPeripheral *)peripheral
      advertisementData:(NSDictionary<NSString *, id> *)advertisementData
                   RSSI:(NSNumber *)RSSI {
+    if (!wanted(advertisementData)) {
+        return;
+    }
     NSString *identifier = [peripheral.identifier UUIDString];
     self.discoveredPeripherals[identifier] = peripheral;
 
-    const char *name = peripheral.name ? [peripheral.name UTF8String] : NULL;
-    const char *address = [identifier UTF8String];
+    NSString *name = peripheral.name;
     int32_t rssi = [RSSI intValue];
     NSData *advertisement = encodeAdvertisementData(advertisementData);
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        haskellOnBleScanResult(self.haskellCtx, name, address, rssi,
+        haskellOnBleScanResult(self.haskellCtx, name.UTF8String, identifier.UTF8String, rssi,
                                advertisement.length ? (const uint8_t *)advertisement.bytes : NULL,
                                (int32_t)advertisement.length);
     });
@@ -369,14 +417,11 @@ static void ios_ble_ensure_manager(void *ctx)
     }
 }
 
-static void ios_ble_start_scan(void *ctx, const char *service_uuid_filter)
+static void ios_ble_start_scan(void *ctx, const char *filters)
 {
-    LOGI("ios_ble_start_scan(filter=%s)",
-         service_uuid_filter ? service_uuid_filter : "(none)");
+    LOGI("ios_ble_start_scan(filters=%s)", filters ? filters : "(none)");
 
-    g_scan_filter = service_uuid_filter
-        ? @[[CBUUID UUIDWithString:[NSString stringWithUTF8String:service_uuid_filter]]]
-        : nil;
+    g_scan_filters = filters ? [@(filters) componentsSeparatedByString:@"\n"] : nil;
 
     BOOL managerExisted = g_delegate && g_delegate.centralManager;
     ios_ble_ensure_manager(ctx);
@@ -387,7 +432,7 @@ static void ios_ble_start_scan(void *ctx, const char *service_uuid_filter)
 
     if (g_delegate.centralManager.state == CBManagerStatePoweredOn) {
         g_scanning_requested = NO;
-        [g_delegate.centralManager scanForPeripheralsWithServices:g_scan_filter
+        [g_delegate.centralManager scanForPeripheralsWithServices:scan_services()
                                                          options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @NO}];
         LOGI("BLE scan started");
     } else {
@@ -573,8 +618,6 @@ static void ios_ble_request_mtu(void *ctx, int32_t mtu)
  */
 void setup_ios_ble_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     ble_register_impl(ios_ble_check_adapter, ios_ble_start_scan, ios_ble_stop_scan);
     ble_register_connect_impl(ios_ble_connect, ios_ble_disconnect);
     ble_register_gatt_impl(ios_ble_discover_services,

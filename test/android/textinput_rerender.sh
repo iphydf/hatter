@@ -8,7 +8,7 @@
 # After typing text via adb, the logcat should show setStrProp
 # updating the Text to "Typed: hello".
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, TEXTINPUT_RERENDER_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -16,24 +16,11 @@ source "$(dirname "$0")/helpers.sh"
 EXIT_CODE=0
 
 start_app "$TEXTINPUT_RERENDER_APK" "textinput-rerender"
-
-LOGCAT_STREAM_FILE="$WORK_DIR/textinput_rerender_log.txt"
-: > "$LOGCAT_STREAM_FILE"
-"$ADB" -s "$EMULATOR_SERIAL" logcat '*:I' > "$LOGCAT_STREAM_FILE" 2>&1 &
-LOGCAT_STREAM_PID=$!
-
-# Wait for initial render
-wait_for_logcat "setRoot" 120
-WAIT_RC=$?
-if [ $WAIT_RC -eq 2 ]; then
-    dump_logcat "textinput-rerender"
-    echo "FATAL: Native library failed to load — aborting"
-    kill "$LOGCAT_STREAM_PID" 2>/dev/null || true
-    exit 1
-fi
+wait_for_render "textinput-rerender"
 
 # Verify initial state: "Typed: " (empty)
-assert_logcat "$LOGCAT_STREAM_FILE" 'view rebuilt: Typed:' "Initial render shows empty Typed label"
+collect_logcat "textinput-rerender"
+assert_logcat "$LOGCAT_FILE" 'view rebuilt: Typed:' "Initial render shows empty Typed label"
 
 # Tap the TextInput to focus it — use uiautomator to find coordinates
 TAP_DUMP="$WORK_DIR/textinput_rerender_ui.xml"
@@ -81,24 +68,35 @@ echo "Done typing."
 
 # Wait for all key events to be processed and render to complete
 wait_for_logcat "view rebuilt: Typed: hello" 15 || true
+collect_logcat "textinput-rerender"
 
 # Diagnostic: show app-specific logcat lines
 echo "=== App logcat ==="
-grep -i "UIBridge\|Hatter\|TextChange\|text change" "$LOGCAT_STREAM_FILE" 2>/dev/null | tail -20 || echo "(no app lines)"
+grep -i "UIBridge\|Hatter\|TextChange\|text change" "$LOGCAT_FILE" 2>/dev/null | tail -20 || echo "(no app lines)"
 echo "==="
 
 # The key assertion: after typing, the view function should have been
 # called with the updated state, producing a logcat line like:
 #   view rebuilt: Typed: hello
-# AND a setStrProp call updating the Text widget:
-#   setStrProp(..., value="Typed: hello")
+# AND the Text widget showing it on screen.
 #
 # On master (broken): neither of these appear because OnChange
 # does not trigger renderView.
-assert_logcat "$LOGCAT_STREAM_FILE" 'view rebuilt: Typed: hello' "View rebuilt with typed text after OnChange"
-assert_logcat "$LOGCAT_STREAM_FILE" 'setStrProp.*Typed: hello' "Text widget updated to show typed text"
+#
+# This also needs the focus to stay in the field when another Text comes
+# in above it.
+assert_logcat "$LOGCAT_FILE" 'view rebuilt: Typed: hello' "View rebuilt with typed text after OnChange"
+wait_for_ui_text "Typed: hello" 15 || true
+assert_ui_text "Typed: hello" "Text widget updated to show typed text"
 
-kill "$LOGCAT_STREAM_PID" 2>/dev/null || true
+CHANGES=$(grep -c "Text change dispatched" "$LOGCAT_FILE" || true)
+if [ "$CHANGES" -eq 5 ]; then
+    echo "PASS: the app hears of each letter once"
+else
+    echo "FAIL: the app hears of 5 letters $CHANGES times"
+    EXIT_CODE=1
+fi
+
 "$ADB" -s "$EMULATOR_SERIAL" uninstall "$PACKAGE" 2>/dev/null || true
 
 exit $EXIT_CODE

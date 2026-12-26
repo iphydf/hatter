@@ -17,14 +17,9 @@
 , consumerCabalFile ? null
 , consumerCabal2Nix ? null
 , hpkgs ? (_: _: {})       # consumer haskellPackages overrides
-, hatterSrc ? null          # hatter source tree (builds hatter as a normal cross-dep)
+, hatterSrc                 # hatter source tree (builds hatter as a normal cross-dep)
 }:
 let
-  archConfig = {
-    aarch64 = { crossAttr = "aarch64-android-prebuilt"; };
-    armv7a  = { crossAttr = "armv7a-android-prebuilt"; };
-  }.${androidArch};
-
   # armv7a: compiler-rt's cmake doesn't include "armv7a" in its ARM32 arch
   # list, so builtin targets are empty and the build produces no output.
   # We patch the nixpkgs source to fix this (see patch-compiler-rt.py).
@@ -63,7 +58,7 @@ WRAPPER
         else {}));
 
   # Cross-compilation toolchain
-  androidPkgs = pkgs.pkgsCross.${archConfig.crossAttr};
+  inherit (import ./lib.nix { inherit sources androidArch; }) androidPkgs;
 
   # --- TH support: static C libraries ---
   # Static versions of C libraries so iserv-proxy-interpreter can be
@@ -104,6 +99,19 @@ WRAPPER
   # with cross-compilation's external interpreter.
   vectorOverride = self: super: {
     vector = pkgs.haskell.lib.dontBenchmark (pkgs.haskell.lib.dontCheck super.vector);
+  };
+
+  # splitmix seeds itself with getentropy, which bionic has from API level 28
+  # on. Older levels have arc4random_buf.
+  splitmixOverride = self: super: {
+    splitmix = pkgs.haskell.lib.overrideCabal super.splitmix (old: {
+      postPatch = (old.postPatch or "") + ''
+        substituteInPlace cbits-unix/init.c \
+          --replace-fail 'int r = getentropy(&result, sizeof(uint64_t));' \
+            'arc4random_buf(&result, sizeof(uint64_t)); int r = 0;' \
+          --replace-fail '#include <unistd.h>' '#include <stdlib.h>'
+      '';
+    });
   };
 
   # Template Haskell cross-compilation: package DB patching.
@@ -156,26 +164,22 @@ WRAPPER
   };
 
   # Build iserv-proxy-interpreter as a static binary so QEMU can
-  # run it without Android's dynamic linker.
-  # --export-dynamic populates .dynsym so our dlsym can find symbols.
-  # --hash-style=sysv provides DT_HASH (needed by our dlsym impl);
-  #   dl_impl.c also handles DT_GNU_HASH as fallback.
-  #
-  # aarch64 uses -pie for ASLR compatibility; armv7a uses plain static
-  # because ARM32 CRT startup doesn't reliably relocate .dynsym entries
-  # in static PIE, causing dlsym to return pre-relocation offsets.
+  # run it without Android's dynamic linker. It stays unstripped for the
+  # symbol table dl_impl.c reads. It must not be a PIE, because that table has
+  # no absolute addresses then.
   iservStaticFlags = [
     "--ghc-option=-optl-static"
-    "--ghc-option=-optl-Wl,--export-dynamic"
-    "--ghc-option=-optl-Wl,--hash-style=sysv"
+    # Keep the library code the interpreter doesn't use. Template Haskell
+    # splices call it.
+    "--ghc-option=-optl-Wl,--no-gc-sections"
     "--extra-lib-dirs=${gmpStatic}/lib"
     "--extra-lib-dirs=${libffiStatic}/lib"
     "--extra-lib-dirs=${numactlStatic}/lib"
     "--extra-lib-dirs=${libdlNative}/lib"
+    # Its symbol table names functions newer than our API level. It links the
+    # NDK's static libc, which has them all.
+    "--ghc-option=-optc-D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__"
   ];
-
-  # aarch64 uses -pie for ASLR.  ARM32 omits it (see above).
-  iservPieFlag = [ "--ghc-option=-optl-pie" ];
 
   # aarch64-only: --wrap=mmap intercepts NULL-hint mmaps from GHC's
   # RTS linker (which uses mmap(NULL,...) on aarch64 due to
@@ -187,79 +191,23 @@ WRAPPER
   ];
 
   thIservOverride = self: super: {
-    iserv-proxy = pkgs.haskell.lib.appendConfigureFlags super.iserv-proxy
+    iserv-proxy = pkgs.haskell.lib.dontStrip (pkgs.haskell.lib.appendConfigureFlags super.iserv-proxy
       (iservStaticFlags
        ++ (if androidArch == "aarch64"
-           then iservPieFlag ++ iservAarch64Flags
-           else []));
+           then iservAarch64Flags
+           else [])));
   };
 
-  # armv7a: disable profiling at the package level — the armv7a cross-GHC
-  # is built without profiling boot libraries (enableProfiledLibs = false),
-  # so Hackage packages must not request --enable-library-profiling either,
-  # or they fail with "Perhaps you haven't installed the profiling libraries
-  # for package 'base'".
-  armv7aProfilingOverride = self: super: {
-    mkDerivation = args: super.mkDerivation (args // {
-      enableLibraryProfiling = false;
-    });
+  crossHaskellPkgs = (import ./ghc.nix androidPkgs).override {
+    overrides = pkgs.lib.composeManyExtensions [
+      vectorOverride
+      splitmixOverride
+      thPackageDbOverride
+      thIservOverride
+      (import ./hatter-library.nix { inherit pkgs hatterSrc; })
+      hpkgs
+    ];
   };
-
-  # Build hatter as a regular haskellPackages derivation from local source.
-  # The cabal file already specifies c-sources, include-dirs, exposed-modules
-  # so the generic builder handles Haskell + C bridge compilation correctly.
-  # Executables and tests are disabled because they can't link on Android
-  # (platform_log.c references __android_log_print from liblog, which is
-  # only available in the NDK sysroot during the final .so link).
-  hatterOverride = self: super:
-    if hatterSrc != null then {
-      hatter = pkgs.haskell.lib.overrideCabal
-        (self.callCabal2nix "hatter" hatterSrc {})
-        (old: {
-          # Strip executable and test stanzas — they can't link on Android
-          # (platform_log.c references __android_log_print from liblog,
-          # which only exists in the NDK sysroot during the final .so link).
-          postPatch = (old.postPatch or "") + ''
-            sed -i '/^executable /,$d' hatter.cabal
-            sed -i '/^test-suite /,$d' hatter.cabal
-          '';
-          enableLibraryProfiling = false;
-          doCheck = false;
-        });
-    } else {};
-
-  unwitchOverride = self: super: {
-    unwitch = self.callCabal2nix "unwitch" (builtins.fetchTarball {
-      url = "https://github.com/jappeace/unwitch/archive/2759bdd153f293e0e6524d0170e861e51302caa4.tar.gz";
-      sha256 = "sha256:BGxZ1CQGIYP/gg/J9jua2/wSEH4qq7bW91qooNELUlI=";
-    }) {};
-  };
-
-  defaultOverrides =
-    let
-      common = pkgs.lib.composeManyExtensions [
-        vectorOverride
-        unwitchOverride
-        thPackageDbOverride
-        thIservOverride
-        hatterOverride
-      ];
-    in
-    if androidArch == "aarch64"
-    then common
-    else pkgs.lib.composeExtensions common armv7aProfilingOverride;
-
-  # armv7a: disable profiling — LLVM ARM backend crashes in
-  # ARMAsmPrinter::emitXXStructor when compiling profiled libraries.
-  ghcOverride = if androidArch == "armv7a"
-    then {
-      ghc = androidPkgs.haskellPackages.ghc.override { enableProfiledLibs = false; };
-    }
-    else {};
-
-  crossHaskellPkgs = androidPkgs.haskellPackages.override ({
-    overrides = pkgs.lib.composeExtensions defaultOverrides hpkgs;
-  } // ghcOverride);
 
   ghc = crossHaskellPkgs.ghc;
   ghcPkgCmd = "${ghc}/bin/${ghc.targetPrefix}ghc-pkg";
@@ -273,7 +221,7 @@ WRAPPER
   # Replicates the wrapper pattern from nixpkgs generic-builder.nix so
   # mkAndroidLib can pass -fexternal-interpreter -pgmi <wrapper> to GHC.
   iservHost = crossHaskellPkgs.iserv-proxy;   # target binary (statically linked)
-  iservBuild = pkgs.haskellPackages.iserv-proxy; # native build-host binary
+  iservBuild = (import ./ghc.nix pkgs).iserv-proxy; # native build-host binary
   emulatorCmd = if androidArch == "aarch64"
     then "${pkgs.qemu-user}/bin/qemu-aarch64"   # overlay adds -B 0x4000000000
     else "${pkgs.qemu-user}/bin/qemu-arm";
@@ -288,25 +236,9 @@ WRAPPER
     ${iservBuild}/bin/iserv-proxy "$@" 127.0.0.1 "$PORT"
   '';
 
-  # When hatterSrc is provided, add the hatter package to the collected deps
-  # so its .a and .conf are available for linking.
-  hatterDep = if hatterSrc != null then [ crossHaskellPkgs.hatter ] else [];
-
-  # Hatter's own non-boot dependencies — must be collected so hatter's
-  # .conf can resolve them (collect-deps doesn't follow
-  # propagatedBuildInputs), including uuid-types' transitive non-boot
-  # dependencies for the same reason.
-  hatterOwnDeps = [
-    crossHaskellPkgs.unwitch
-    crossHaskellPkgs.uuid-types
-    crossHaskellPkgs.hashable
-    crossHaskellPkgs.random
-    crossHaskellPkgs.splitmix
-  ];
-
 in import ./collect-deps.nix {
   inherit pkgs ghc ghcPkgCmd;
-  deps = resolvedDeps ++ hatterDep ++ hatterOwnDeps;
-  mainLibPnames = if hatterSrc != null then [ "hatter" ] else [];
+  deps = resolvedDeps;
+  mainLibPnames = [ "hatter" ];
   iservProxy = iservWrapper;
 }

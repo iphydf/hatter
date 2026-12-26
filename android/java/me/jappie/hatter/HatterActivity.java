@@ -1,7 +1,8 @@
 package me.jappie.hatter;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.DialogInterface;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
@@ -19,6 +20,7 @@ import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.os.ParcelUuid;
+import android.util.SparseArray;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -29,14 +31,12 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
-import android.hardware.camera2.TotalCaptureResult;
 import android.graphics.ImageFormat;
-import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.media.ImageReader;
-import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.Looper;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -45,13 +45,25 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.Manifest;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.TextWatcher;
-import android.view.View;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
+import android.content.res.Configuration;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.widget.NestedScrollView;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.material.color.DynamicColors;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.function.Consumer;
 import android.view.Choreographer;
-import android.widget.EditText;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /**
  * Base Activity that wires up all hatter JNI boilerplate.
@@ -63,15 +75,13 @@ import android.widget.EditText;
  * Java_me_jappie_hatter_HatterActivity_* regardless of
  * which subclass the runtime object is.
  */
-public class HatterActivity extends Activity implements View.OnClickListener {
+public class HatterActivity extends AppCompatActivity {
 
     static {
         System.loadLibrary("hatter");
     }
 
     private native void renderUI();
-    private native void onButtonClick(View view);
-    private native void onTextChange(View view, String text);
     private native void onLifecycleCreate();
     private native void onLifecycleStart();
     private native void onLifecycleResume();
@@ -79,6 +89,8 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     private native void onLifecycleStop();
     private native void onLifecycleDestroy();
     private native void onLifecycleLowMemory();
+    private native boolean onBackPressedNative();
+    private native void onNotificationOpenedNative(byte[] key);
     private native void onPermissionResult(int requestCode, int statusCode);
     private native void onSecureStorageResult(int requestId, int statusCode, String value);
     private native void onBleScanResult(String deviceName, String deviceAddress, int rssi,
@@ -135,8 +147,9 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     private final java.util.HashMap<String, BluetoothDevice> bleScannedDevices =
         new java.util.HashMap<>();
 
-    private LocationManager locationManager;
-    private LocationListener locationListener;
+    // Static, so a recreated activity stops the updates the one before started.
+    private static LocationManager locationManager;
+    private static LocationListener locationListener;
 
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -157,19 +170,31 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     private boolean animationLoopRunning;
 
     /**
-     * Map a permission code (from PermissionBridge.h) to an Android permission string.
+     * Map a permission code (from PermissionBridge.h) to the Android
+     * permissions it asks for, any of which grants it.
      * Must match the PERMISSION_* constants in the C header.
      */
-    private String permissionCodeToString(int permissionCode) {
+    private String[] permissionsOf(int permissionCode) {
         switch (permissionCode) {
-            case 0: return Manifest.permission.ACCESS_FINE_LOCATION;
-            case 1: return Manifest.permission.BLUETOOTH_SCAN;
-            case 2: return Manifest.permission.CAMERA;
-            case 3: return Manifest.permission.RECORD_AUDIO;
-            case 4: return Manifest.permission.READ_CONTACTS;
-            case 5: return Manifest.permission.READ_EXTERNAL_STORAGE;
+            // Together, so the user may allow approximate location instead.
+            case 0: return new String[] {
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
+            case 1: return new String[] {Manifest.permission.BLUETOOTH_SCAN};
+            case 2: return new String[] {Manifest.permission.CAMERA};
+            case 3: return new String[] {Manifest.permission.RECORD_AUDIO};
+            case 4: return new String[] {Manifest.permission.READ_CONTACTS};
+            case 5: return new String[] {Manifest.permission.READ_EXTERNAL_STORAGE};
             default: return null;
         }
+    }
+
+    private boolean anyGranted(String[] permissions) {
+        for (String permission : permissions) {
+            if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -178,16 +203,16 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      * requestId: opaque ID passed back in the result callback.
      */
     public void requestPermission(int permissionCode, int requestId) {
-        String permission = permissionCodeToString(permissionCode);
-        if (permission == null) {
+        String[] permissions = permissionsOf(permissionCode);
+        if (permissions == null) {
             onPermissionResult(requestId, 1); // PERMISSION_DENIED
             return;
         }
-        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+        if (anyGranted(permissions)) {
             onPermissionResult(requestId, 0); // PERMISSION_GRANTED
             return;
         }
-        requestPermissions(new String[]{ permission }, requestId);
+        requestPermissions(permissions, requestId);
     }
 
     /**
@@ -195,15 +220,27 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      * Returns 0 (PERMISSION_GRANTED) or 1 (PERMISSION_DENIED).
      */
     public int checkPermission(int permissionCode) {
-        String permission = permissionCodeToString(permissionCode);
-        if (permission == null) return 1;
-        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED ? 0 : 1;
+        String[] permissions = permissionsOf(permissionCode);
+        return permissions != null && anyGranted(permissions) ? 0 : 1;
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        int statusCode = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) ? 0 : 1;
+        if (requestCode == NOTIFICATIONS_REQUEST) {
+            // If the service posted a notification before getting permission,
+            // it stays hidden until we post it again.
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                HatterService.start(this);
+            }
+            return;
+        }
+        int statusCode = 1;
+        for (int result : grantResults) {
+            if (result == PackageManager.PERMISSION_GRANTED) {
+                statusCode = 0;
+            }
+        }
         onPermissionResult(requestCode, statusCode);
     }
 
@@ -283,10 +320,10 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     /**
      * Start a BLE scan. Called from native code via JNI.
      * Scan results are delivered via onBleScanResult JNI callback.
-     * serviceUuidFilter: 128-bit service UUID string to filter
-     * advertisements by, or null for an unfiltered scan.
+     * filters: a line for each filter (see BleBridge.h), or null for an
+     * unfiltered scan.
      */
-    public void startBleScan(String serviceUuidFilter) {
+    public void startBleScan(String filters) {
         try {
             BluetoothManager manager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
             if (manager == null) return;
@@ -319,20 +356,34 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 }
             };
 
-            if (serviceUuidFilter != null) {
-                ScanFilter filter = new ScanFilter.Builder()
-                    .setServiceUuid(ParcelUuid.fromString(serviceUuidFilter))
-                    .build();
-                java.util.List<ScanFilter> filters = new java.util.ArrayList<>();
-                filters.add(filter);
+            if (filters != null) {
+                java.util.List<ScanFilter> wanted = new java.util.ArrayList<>();
+                for (String line : filters.split("\n")) {
+                    wanted.add(bleScanFilter(line.split(" ", -1)));
+                }
                 ScanSettings settings = new ScanSettings.Builder().build();
-                bleScanner.startScan(filters, settings, bleScanCallback);
+                bleScanner.startScan(wanted, settings, bleScanCallback);
             } else {
                 bleScanner.startScan(bleScanCallback);
             }
         } catch (Exception e) {
             android.util.Log.e("BleBridge", "startBleScan failed: " + e.getMessage());
         }
+    }
+
+    /** Create a filter from the words of its line in startBleScan. */
+    private static ScanFilter bleScanFilter(String[] words) {
+        ScanFilter.Builder filter = new ScanFilter.Builder();
+        if (words[0].equals("service")) {
+            return filter.setServiceUuid(ParcelUuid.fromString(words[1])).build();
+        }
+        byte[] start = new byte[words[2].length() / 2];
+        for (int i = 0; i < start.length; i++) {
+            start[i] = (byte) Integer.parseInt(words[2].substring(2 * i, 2 * i + 2), 16);
+        }
+        return words[0].equals("service-data")
+            ? filter.setServiceData(ParcelUuid.fromString(words[1]), start).build()
+            : filter.setManufacturerData(Integer.parseInt(words[1]), start).build();
     }
 
     /**
@@ -708,8 +759,9 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     public void showDialog(final int requestId, String title, String message,
                            String btn1, String btn2, String btn3) {
         final boolean[] buttonPressed = {false};
+        asking = activity -> activity.showDialog(requestId, title, message, btn1, btn2, btn3);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this);
         builder.setTitle(title);
         builder.setMessage(message);
 
@@ -717,6 +769,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 buttonPressed[0] = true;
+                asking = null;
                 onDialogResult(requestId, 0); // DIALOG_BUTTON_1
             }
         });
@@ -726,6 +779,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
                     buttonPressed[0] = true;
+                    asking = null;
                     onDialogResult(requestId, 1); // DIALOG_BUTTON_2
                 }
             });
@@ -736,6 +790,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
                     buttonPressed[0] = true;
+                    asking = null;
                     onDialogResult(requestId, 2); // DIALOG_BUTTON_3
                 }
             });
@@ -745,6 +800,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
             @Override
             public void onDismiss(DialogInterface dialog) {
                 if (!buttonPressed[0]) {
+                    asking = null;
                     onDialogResult(requestId, 3); // DIALOG_DISMISSED
                 }
             }
@@ -761,26 +817,58 @@ public class HatterActivity extends Activity implements View.OnClickListener {
      */
     public void showBottomSheet(final int requestId, String title, String items) {
         final boolean[] itemSelected = {false};
+        asking = activity -> activity.showBottomSheet(requestId, title, items);
         String[] itemLabels = items.split("\n");
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle(title);
-        builder.setItems(itemLabels, new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
+        final BottomSheetDialog sheet = new BottomSheetDialog(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, 0, HatterTheme.dp(this, 16));
+        list.addView(sheetRow(title, com.google.android.material.R.attr.textAppearanceTitleMedium));
+        for (int i = 0; i < itemLabels.length; i++) {
+            final int which = i;
+            TextView row = sheetRow(itemLabels[i], com.google.android.material.R.attr.textAppearanceBodyLarge);
+            row.setBackgroundResource(HatterTheme.resolve(this, android.R.attr.selectableItemBackground));
+            row.setOnClickListener(v -> {
                 itemSelected[0] = true;
+                asking = null;
+                sheet.dismiss();
                 onBottomSheetResult(requestId, which);
-            }
-        });
-        builder.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            });
+            list.addView(row);
+        }
+        // Make the sheet scrollable and open it fully. In landscape, Material
+        // only shows the title at first.
+        NestedScrollView scroll = new NestedScrollView(this);
+        scroll.addView(list);
+        sheet.setContentView(scroll);
+        sheet.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED);
+        sheet.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialog) {
                 if (!itemSelected[0]) {
+                    asking = null;
                     onBottomSheetResult(requestId, -1); // BOTTOM_SHEET_DISMISSED
                 }
             }
         });
-        builder.show();
+        sheet.show();
+    }
+
+    /** A line of a bottom sheet, as tall as a list item. */
+    private TextView sheetRow(String text, int appearance) {
+        TextView row = new TextView(this);
+        row.setText(text);
+        row.setTextAppearance(HatterTheme.resolve(this, appearance));
+        row.setMinHeight(HatterTheme.dp(this, 56));
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(HatterTheme.dp(this, 24), 0, HatterTheme.dp(this, 24), 0);
+        return row;
+    }
+
+    /** Say something short, under the app's content. */
+    static void tell(Activity activity, CharSequence text) {
+        Snackbar.make(activity.findViewById(android.R.id.content), text, Snackbar.LENGTH_SHORT).show();
     }
 
     /**
@@ -914,11 +1002,26 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     }
 
     /**
-     * Start receiving GPS location updates. Called from native code via JNI.
-     * Uses LocationManager (AOSP built-in) with GPS_PROVIDER.
+     * Start or stop location updates on the UI thread, for the activity alive
+     * then. Called from native code via JNI, from any thread.
+     */
+    static void locationUpdates(boolean on) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            HatterActivity activity = created.get();
+            if (!on) {
+                stopLocationUpdates();
+            } else if (activity != null && !activity.isDestroyed()) {
+                activity.startLocationUpdates();
+            }
+        });
+    }
+
+    /**
+     * Start receiving GPS location updates, on the UI thread.
+     * Uses LocationManager (AOSP built-in) with the network and GPS providers.
      * Updates are delivered via onLocationResult JNI callback.
      */
-    public void startLocationUpdates() {
+    private void startLocationUpdates() {
         try {
             locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (locationManager == null) {
@@ -947,8 +1050,12 @@ public class HatterActivity extends Activity implements View.OnClickListener {
                 public void onStatusChanged(String provider, int status, Bundle extras) {}
             };
 
-            locationManager.requestLocationUpdates(
-                LocationManager.GPS_PROVIDER, 1000, 0, locationListener);
+            // The network gives a fix indoors and sooner, GPS a finer one.
+            for (String provider : new String[] {LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER}) {
+                if (locationManager.isProviderEnabled(provider)) {
+                    locationManager.requestLocationUpdates(provider, 1000, 0, locationListener);
+                }
+            }
         } catch (SecurityException e) {
             android.util.Log.e("LocationBridge",
                 "startLocationUpdates: permission denied: " + e.getMessage());
@@ -958,10 +1065,8 @@ public class HatterActivity extends Activity implements View.OnClickListener {
         }
     }
 
-    /**
-     * Stop receiving GPS location updates. Called from native code via JNI.
-     */
-    public void stopLocationUpdates() {
+    /** Stop receiving GPS location updates, on the UI thread. */
+    private static void stopLocationUpdates() {
         try {
             if (locationManager != null && locationListener != null) {
                 locationManager.removeUpdates(locationListener);
@@ -1057,6 +1162,7 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        notificationOpened(intent);
         if (intent.getData() != null && pendingAuthRequestId >= 0) {
             authRedirectReceived = true;
             onAuthSessionResult(pendingAuthRequestId, 0,
@@ -1425,58 +1531,182 @@ public class HatterActivity extends Activity implements View.OnClickListener {
         }
     }
 
+    /** Whether to show over the lock screen and turn the screen on, as for a call. */
+    private static volatile boolean overLockScreen;
+    private static java.lang.ref.WeakReference<HatterActivity> created =
+        new java.lang.ref.WeakReference<>(null);
+
+    /** The views from Haskell. The keys are the IDs of the nodes. */
+    final SparseArray<HatterNode> nodes = new SparseArray<>();
+    final HatterFiles files = new HatterFiles(this);
+
+    /** Get the last created activity. Returns null if there is none. */
+    static HatterActivity current() {
+        return created.get();
+    }
+
+    /** From any thread. */
+    static void setOverLockScreen(boolean on) {
+        overLockScreen = on;
+        HatterActivity activity = created.get();
+        if (activity != null) {
+            activity.runOnUiThread(activity::applyOverLockScreen);
+        }
+    }
+
+    private void applyOverLockScreen() {
+        boolean on = overLockScreen;
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on);
+            setTurnScreenOn(on);
+        } else {
+            int flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+            if (on) {
+                getWindow().addFlags(flags);
+            } else {
+                getWindow().clearFlags(flags);
+            }
+        }
+    }
+
+    /** Whether the screen stays on while we show, as during a call. */
+    private static volatile boolean keepScreenOn;
+
+    /** From any thread. */
+    static void setKeepScreenOn(boolean on) {
+        keepScreenOn = on;
+        HatterActivity activity = created.get();
+        if (activity != null) {
+            activity.runOnUiThread(activity::applyKeepScreenOn);
+        }
+    }
+
+    private void applyKeepScreenOn() {
+        if (keepScreenOn) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // The system's colours, from Android 12 on.
+        DynamicColors.applyToActivityIfAvailable(this);
         super.onCreate(savedInstanceState);
+        created = new java.lang.ref.WeakReference<>(this);
+        avoidBars();
+        handleBack();
+        if (savedInstanceState != null && savedInstanceState.getBundle(PENDING_FILES) != null) {
+            files.pending = savedInstanceState.getBundle(PENDING_FILES);
+        }
+        applyOverLockScreen();
+        applyKeepScreenOn();
         onLifecycleCreate();
         // Render UI from Haskell instead of XML layout
         renderUI();
+        @SuppressWarnings("unchecked")
+        Consumer<HatterActivity> open = (Consumer<HatterActivity>) getLastCustomNonConfigurationInstance();
+        if (open != null) {
+            open.accept(this);
+        }
+        // Not again when Android brings back the activity or its task.
+        if (savedInstanceState == null
+                && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            notificationOpened(getIntent());
+        }
+        startInBackground();
     }
+
+    // Must be above the request codes of native code, which count up from 0.
+    private static final int NOTIFICATIONS_REQUEST = 0x7f00;
+
+    /** Start the background service if the app uses it. Ask the user first if we can show its notification. */
+    private void startInBackground() {
+        if (HatterService.find(this) != null && android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_REQUEST);
+        }
+        HatterService.start(this);
+    }
+
+    /**
+     * The dialog or sheet showing, shown again by an activity recreated for
+     * a configuration change: Android drops it without an answer.
+     */
+    private Consumer<HatterActivity> asking;
 
     @Override
-    public void onClick(View v) {
-        onButtonClick(v);
+    @SuppressWarnings("deprecation")
+    public Object onRetainCustomNonConfigurationInstance() {
+        return asking;
     }
 
-    /**
-     * Register a WebViewClient on a WebView. Called from native code
-     * when a WebView widget has an EventClick (page-load) handler.
-     * The client fires onButtonClick when a page finishes loading.
-     */
-    public void registerWebViewClient(final WebView webView) {
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                onButtonClick(view);
+    private static final String PENDING_FILES = "hatter.files";
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBundle(PENDING_FILES, files.pending);
+    }
+
+    /** Tell the app which of its notifications opened it, if one did. */
+    private void notificationOpened(Intent intent) {
+        String key = intent.getStringExtra(HatterNotifications.EXTRA_KEY);
+        if (key != null) {
+            // Only once, not again when the activity is recreated.
+            intent.removeExtra(HatterNotifications.EXTRA_KEY);
+            if (HatterNotifications.answers(intent)) {
+                HatterNotifications.cancel(this, key);
+                HatterNotifications.pressed(key, HatterNotifications.ANSWER);
+            } else {
+                onNotificationOpenedNative(key.getBytes(UTF_8));
             }
+        }
+    }
+
+    /** Put text on the clipboard, and say so. Called from native code, with UTF-8. */
+    static void copyText(byte[] utf8) {
+        String text = new String(utf8, UTF_8);
+        HatterActivity activity = current();
+        if (activity == null) {
+            return;
+        }
+        ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+        clipboard.setPrimaryClip(ClipData.newPlainText(text, text));
+        // Android 13 on says so itself.
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            activity.runOnUiThread(() -> tell(activity, "Copied"));
+        }
+    }
+
+    /**
+     * Keep our views clear of the bars and the keyboard. Since Android 15, windows always reach under them. We do the
+     * same on older versions.
+     */
+    private void avoidBars() {
+        EdgeToEdge.enable(this);
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content), (content, insets) -> {
+            Insets covered = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            content.setPadding(covered.left, covered.top, covered.right, covered.bottom);
+            return WindowInsetsCompat.CONSUMED;
         });
+        HatterEdges.fill(findViewById(android.R.id.content), getWindow());
     }
 
-    /**
-     * Request focus on a view, deferred via View.post() to ensure the
-     * view is attached to the hierarchy first. Called from native code
-     * when a TextInput has autoFocus enabled.
-     */
-    public void requestFocusOnView(final View view) {
-        view.post(view::requestFocus);
-    }
-
-    /**
-     * Register a TextWatcher on an EditText. Called from native code
-     * when a TextInput widget has an EventTextChange handler.
-     * The watcher forwards text changes to the native onTextChange method.
-     */
-    public void registerTextWatcher(final EditText editText) {
-        editText.addTextChangedListener(new TextWatcher() {
+    private void handleBack() {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {}
-
-            @Override
-            public void afterTextChanged(Editable s) {
-                onTextChange(editText, s.toString());
+            public void handleOnBackPressed() {
+                // The app goes back a screen itself, or leaves it to the platform.
+                if (!onBackPressedNative()) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
+                }
             }
         });
     }
@@ -1511,25 +1741,41 @@ public class HatterActivity extends Activity implements View.OnClickListener {
     @Override
     protected void onPause() {
         super.onPause();
-        onLifecyclePause();
+        ifCurrent(this::onLifecyclePause);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        onLifecycleStop();
+        ifCurrent(this::onLifecycleStop);
     }
 
     @Override
     protected void onDestroy() {
+        // A recreated activity runs its own animation loop.
+        stopAnimationLoop();
         super.onDestroy();
-        onLifecycleDestroy();
+        ifCurrent(this::onLifecycleDestroy);
+    }
+
+    /** Tell the app about an event, unless there is a new activity. The old one may only stop after the new one starts. */
+    private void ifCurrent(Runnable tell) {
+        if (current() == this) {
+            tell.run();
+        }
     }
 
     @Override
     public void onLowMemory() {
         super.onLowMemory();
         onLifecycleLowMemory();
+    }
+
+    /** Free the cached pictures when memory is low or the app is no longer visible. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        HatterPictures.trim();
     }
 
     /**
@@ -1567,16 +1813,27 @@ public class HatterActivity extends Activity implements View.OnClickListener {
         }
     }
 
+    // A render posted and not started yet, which also answers requests
+    // that come meanwhile.
+    private static final java.util.concurrent.atomic.AtomicBoolean redrawPosted =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     /**
      * Request a UI re-render from any thread. Posts renderUI() to the
-     * main/UI thread so that JNI env and UI operations are safe.
+     * main/UI thread so that JNI env and UI operations are safe, for the
+     * activity alive when it runs: one recreated meanwhile is the one shown.
+     * Once however often it's asked before the render starts.
      * Called from native code via JNI (redraw_bridge_android.c).
      */
-    public void requestRedraw() {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                renderUI();
+    public static void requestRedraw() {
+        if (!redrawPosted.compareAndSet(false, true)) {
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            redrawPosted.set(false);
+            HatterActivity activity = created.get();
+            if (activity != null && !activity.isDestroyed()) {
+                activity.renderUI();
             }
         });
     }

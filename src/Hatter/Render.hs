@@ -1,11 +1,13 @@
 {-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MonadComprehensions #-}
 -- | Rendering engine that converts a 'Widget' tree into native UI
 -- via the C bridge.
 --
 -- Uses an incremental diff strategy: on each render, the new widget
--- tree is compared (via derived 'Eq') against the previously rendered
--- tree.  Only changed subtrees are destroyed and recreated; unchanged
--- nodes keep their native views.
+-- tree is compared against the previously rendered tree.  We keep a
+-- native node if it can show the new widget, and set only the changed
+-- properties.  Otherwise, we destroy it and create another one.
 --
 -- Callbacks are stored in a shared 'ActionState' registry that is
 -- never cleared during rendering — handles inside widget configs
@@ -15,80 +17,78 @@ module Hatter.Render
   , RenderedNode(..)
   , newRenderState
   , renderWidget
+  , resetRender
   , dispatchEvent
   , dispatchTextEvent
+  , bindLazyRow
+  , lazyItemKey
+  , lazyItemShape
+  , dispatchScrollEvent
   )
 where
 
-import Control.Monad (when)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Int (Int32)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
-import Data.IntSet (IntSet)
-import Data.IntSet qualified as IntSet
-import Data.Text (Text, pack)
-import Hatter.Action (Action(..), ActionState, OnChange(..), lookupAction, lookupTextAction)
-import Data.List (sortBy)
-import Data.Ord (comparing)
-import Unwitch.Convert.Int32 qualified as Int32
-import Hatter.Animation (AnimationState, registerTween)
-import Hatter.Widget (AnimatedConfig(..), ButtonConfig(..), Color, FontConfig(..), ImageConfig(..), ImageSource(..), InputType(..), Keyframe(..), LayoutItem(..), LayoutSettings(..), MapViewConfig(..), ResourceName(..), ScaleType(..), TextAlignment(..), TextConfig(..), TextInputConfig(..), WebViewConfig(..), Widget(..), WidgetStyle(..), colorToHex, normalizeAnimated, resolveKeyAtIndex)
+import           Control.Applicative   ((<|>))
+import           Control.Exception     (onException)
+import           Control.Monad         (forM, forM_, mfilter, unless, when)
+import           Data.Bits             (complement, (.&.))
+import           Data.Int              (Int32)
+import qualified Data.IntMap.Strict    as IntMap
+import           Data.IORef            (IORef, modifyIORef', newIORef,
+                                        readIORef, writeIORef)
+import           Data.List             (elemIndex, mapAccumL)
+import           Data.Map.Strict       (Map)
+import qualified Data.Map.Strict       as Map
+import           Data.Maybe            (fromMaybe, isJust, isNothing)
+import           Data.Sequence         (Seq)
+import qualified Data.Sequence         as Seq
+import           Data.Text             (Text, pack)
+import           Hatter.Action         (Action (..), ActionState, OnChange (..),
+                                        OnScroll (..), lookupAction,
+                                        lookupScrollAction, lookupTextAction)
+import           Hatter.Animation      (AnimationState (..), animate,
+                                        cancelTween)
+import           Hatter.Lifecycle      (platformLog)
+import           Hatter.Node           (Node (..), alone, unwrap)
+import           Hatter.Style          (NodeStyle, newNodeStyle,
+                                        setWidgetStyle, unset)
+import           Hatter.Widget         (AnimatedConfig (..), BadgeConfig (..),
+                                        ButtonConfig (..), Color (..),
+                                        FontConfig (..), FontFamily (..),
+                                        FontSlant (..), FontWeight (..),
+                                        ImageConfig (..), ImageSource (..),
+                                        Jump (..), Keyframe (..),
+                                        LayoutItem (..), LayoutSettings (..),
+                                        LazyConfig (..),
+                                        MapViewConfig (..), ResourceName (..),
+                                        SwitchConfig (..), TextConfig (..),
+                                        TextInputConfig (..),
+                                        WebViewConfig (..), Widget (..),
+                                        WidgetKey (..), WidgetStyle (..),
+                                        colorToHex, column,
+                                        resolveKeyAtIndex)
 
-import Hatter.UIBridge qualified as Bridge
-import System.IO (hPutStrLn, stderr)
+import qualified Hatter.UIBridge       as Bridge
 
 -- ---------------------------------------------------------------------------
 -- Rendered tree: retained structure for incremental diffing
 -- ---------------------------------------------------------------------------
 
--- | A snapshot of a rendered widget, retaining the widget value
--- (for equality comparison) and native node IDs.
-data RenderedNode
-  = RenderedLeaf
-      Widget         -- ^ Widget value for equality comparison.
-      Int32          -- ^ Native node ID from the platform bridge.
-  | RenderedContainer
-      Widget              -- ^ Widget value (Column/Row/Stack with children).
-      Int32               -- ^ Native node ID.
-      [(Int, RenderedNode)] -- ^ Rendered children, keyed by resolved WidgetKey value.
-  | RenderedStyled
-      Widget         -- ^ Widget value (Styled wrapper).
-      WidgetStyle    -- ^ Applied style (for change detection).
-      RenderedNode   -- ^ Child (Styled doesn't own a native node).
-  | RenderedAnimated
-      Widget         -- ^ Full Animated widget (Animated config child) for Eq comparison.
-      RenderedNode   -- ^ Child's rendered node (owns native node IDs).
+-- | A native node. We store all settings, without the children, to find the ones
+-- that change.
+data RenderedNode = RenderedNode
+  { renderedNodeId   :: !Int32
+  , renderedShows    :: !Node
+  , renderedStyle    :: !NodeStyle
+  , renderedChildren :: ![(Maybe WidgetKey, RenderedNode)]
+    -- ^ Children of a 'Column', 'Row' or 'Stack' by key.
+  }
 
--- | Get the native node ID for a rendered node.
--- 'RenderedStyled' follows through to its child's node ID.
-renderedNodeId :: RenderedNode -> Int32
-renderedNodeId (RenderedLeaf _ nodeId)         = nodeId
-renderedNodeId (RenderedContainer _ nodeId _)  = nodeId
-renderedNodeId (RenderedStyled _ _ child)      = renderedNodeId child
-renderedNodeId (RenderedAnimated _ child)      = renderedNodeId child
-
--- | Get the widget value for a rendered node.
-renderedWidget :: RenderedNode -> Widget
-renderedWidget (RenderedLeaf widget _)        = widget
-renderedWidget (RenderedContainer widget _ _) = widget
-renderedWidget (RenderedStyled widget _ _)    = widget
-renderedWidget (RenderedAnimated widget _)    = widget
-
--- | Update the widget stored in a RenderedNode to reflect an animation target.
--- The native node ID and children are preserved; only the bookkeeping fields
--- (widget, style) change so the next diff sees the post-animation state.
-updateRenderedTarget :: Widget -> RenderedNode -> RenderedNode
-updateRenderedTarget target (RenderedLeaf _ nodeId) =
-  RenderedLeaf target nodeId
-updateRenderedTarget target (RenderedContainer _ nodeId children) =
-  RenderedContainer target nodeId children
-updateRenderedTarget (Styled newStyle _) (RenderedStyled _ _ child) =
-  RenderedStyled (Styled newStyle (renderedWidget child)) newStyle child
-updateRenderedTarget target (RenderedStyled _ oldStyle child) =
-  RenderedStyled target oldStyle child
-updateRenderedTarget target (RenderedAnimated _ child) =
-  RenderedAnimated target child
+-- | A 'LazyColumn''s items, and the rows the platform made for it so far,
+-- each a native column node with the position and item it shows last.
+data LazyRows = LazyRows
+  { lrItems :: Seq LayoutItem
+  , lrRows  :: Map Int32 (Int, RenderedNode)
+  }
 
 -- ---------------------------------------------------------------------------
 -- Render state
@@ -102,6 +102,10 @@ data RenderState = RenderState
     -- ^ Shared callback registry (never cleared during rendering).
   , rsRenderedTree   :: IORef (Maybe RenderedNode)
     -- ^ The previously rendered tree, or 'Nothing' for the first render.
+  , rsHalfChanged    :: IORef Bool
+    -- ^ Whether an exception left the native views half changed.
+  , rsLists          :: IORef (Map Int32 LazyRows)
+    -- ^ All rendered 'LazyColumn's by native node ID.
   , rsAnimationState :: AnimationState
     -- ^ Mutable animation tween registry.
   }
@@ -111,9 +115,13 @@ data RenderState = RenderState
 newRenderState :: ActionState -> AnimationState -> IO RenderState
 newRenderState actionState animState = do
   renderedTree <- newIORef Nothing
+  halfChanged <- newIORef False
+  lists <- newIORef Map.empty
   pure RenderState
     { rsActionState    = actionState
     , rsRenderedTree   = renderedTree
+    , rsHalfChanged    = halfChanged
+    , rsLists          = lists
     , rsAnimationState = animState
     }
 
@@ -121,425 +129,355 @@ newRenderState actionState animState = do
 -- Bridge helpers
 -- ---------------------------------------------------------------------------
 
--- | Map an 'InputType' to the numeric code sent to the platform bridge.
-inputTypeToInt :: InputType -> Int32
-inputTypeToInt InputText   = 0
-inputTypeToInt InputNumber = 1
-
--- | Apply a 'FontConfig' to a rendered node if present.
+-- | Set a font on a rendered node, or the one it was made with again.
 applyFontConfig :: Int32 -> Maybe FontConfig -> IO ()
-applyFontConfig nodeId (Just (FontConfig size)) =
-  Bridge.setNumProp nodeId Bridge.PropFontSize size
-applyFontConfig _nodeId Nothing = pure ()
+applyFontConfig nodeId (Just font) = do
+  Bridge.setNumProp nodeId Bridge.PropFontSize (fontSize font)
+  Bridge.setNumProp nodeId Bridge.PropFontStyle . Bridge.styleCode $
+    [Bridge.StyleBold | fontWeight font == FontBold] <> [Bridge.StyleMedium | fontWeight font == FontMedium]
+      <> [Bridge.StyleMonospace | fontFamily font == FontMonospace] <> [Bridge.StyleItalic | fontSlant font == FontItalic]
+applyFontConfig nodeId Nothing = Bridge.setNumProp nodeId Bridge.PropFontSize unset
 
--- | Apply a text color to a rendered node if present (the per-config
--- color, see 'tcTextColor').
+-- | Set a text color on a rendered node (the per-config color, see
+-- 'tcTextColor'), or the one it was made with again.
 applyTextColor :: Int32 -> Maybe Color -> IO ()
-applyTextColor nodeId (Just color) =
-  Bridge.setStrProp nodeId Bridge.PropColor (colorToHex color)
-applyTextColor _nodeId Nothing = pure ()
+applyTextColor nodeId = Bridge.setStrProp nodeId Bridge.PropColor . maybe "" colorToHex
 
--- | Map a 'ScaleType' to the numeric code sent to the platform bridge.
-scaleTypeToDouble :: ScaleType -> Double
-scaleTypeToDouble ScaleFit  = 0
-scaleTypeToDouble ScaleFill = 1
-scaleTypeToDouble ScaleNone = 2
+-- | Set a field on a node where it differs from the old widget's, or
+-- where there is no old one, on a new node.
+changed :: Eq a => Maybe c -> c -> (c -> a) -> (a -> IO ()) -> IO ()
+changed old new field set = when ((field <$> old) /= Just (field new)) (set (field new))
 
--- | Map a 'TextAlignment' to the numeric code sent to the platform bridge.
-textAlignToDouble :: TextAlignment -> Double
-textAlignToDouble AlignStart  = 0
-textAlignToDouble AlignCenter = 1
-textAlignToDouble AlignEnd    = 2
+-- | As 'changed', for a field the platform has its own value for, which a
+-- new node has already.
+override :: Eq a => Maybe c -> c -> (c -> Maybe a) -> (Maybe a -> IO ()) -> IO ()
+override old new field set = when ((field =<< old) /= field new) (set (field new))
 
--- | Apply 'WidgetStyle' overrides to a rendered node by calling
--- 'Bridge.setNumProp' / 'Bridge.setStrProp' for each 'Just' field.
-applyStyle :: Int32 -> WidgetStyle -> IO ()
-applyStyle nodeId style = do
-  case wsPadding style of
-    Just padding -> Bridge.setNumProp nodeId Bridge.PropPadding padding
-    Nothing      -> pure ()
-  case wsTextAlign style of
-    Just alignment -> Bridge.setNumProp nodeId Bridge.PropGravity (textAlignToDouble alignment)
-    Nothing        -> pure ()
-  case wsBackgroundColor style of
-    Just color -> Bridge.setStrProp nodeId Bridge.PropBgColor (colorToHex color)
-    Nothing    -> pure ()
-  case wsTranslateX style of
-    Just tx -> Bridge.setNumProp nodeId Bridge.PropTranslateX tx
-    Nothing -> pure ()
-  case wsTranslateY style of
-    Just ty -> Bridge.setNumProp nodeId Bridge.PropTranslateY ty
-    Nothing -> pure ()
-  case wsWidth style of
-    Just width -> Bridge.setNumProp nodeId Bridge.PropWidth width
-    Nothing    -> pure ()
-  case wsTouchPassthrough style of
-    Just enabled -> Bridge.setNumProp nodeId Bridge.PropTouchPassthrough
-                      (if enabled then 1.0 else 0.0)
-    Nothing      -> pure ()
+-- | A text's fields on its node, all or those that changed from the old
+-- one's (see 'changed').
+setText :: Int32 -> Maybe TextConfig -> TextConfig -> IO ()
+setText nodeId old new = do
+  changed old new tcLabel (Bridge.setStrProp nodeId Bridge.PropText)
+  override old new tcFontConfig (applyFontConfig nodeId)
+  override old new tcTextColor (applyTextColor nodeId)
 
--- ---------------------------------------------------------------------------
--- Creating rendered nodes from scratch
--- ---------------------------------------------------------------------------
+setButton :: Int32 -> Maybe ButtonConfig -> ButtonConfig -> IO ()
+setButton nodeId old new = do
+  changed old new bcLabel (Bridge.setStrProp nodeId Bridge.PropText)
+  override old new bcFontConfig (applyFontConfig nodeId)
+  override old new bcTextColor (applyTextColor nodeId)
+  changed old new bcEmphasis (Bridge.setNumProp nodeId Bridge.PropEmphasis . Bridge.code)
+  changed old new bcEnabled (Bridge.setNumProp nodeId Bridge.PropEnabled . Bridge.code)
 
--- | Create a container native node, recursively rendering each child
--- and attaching it via the bridge.  Used by Column, Row, and Stack which
--- share identical child-processing logic.
-createContainerNode :: AnimationState -> Widget -> Bridge.NodeType
-                    -> [LayoutItem] -> IO RenderedNode
-createContainerNode animState widget nodeType layoutItems = do
-  nodeId <- Bridge.createNode nodeType
-  keyedChildren <- mapM (\(index, layoutItem) -> do
-    let keyVal = resolveKeyAtIndex index layoutItem
-    childNode <- createRenderedNode animState (liWidget layoutItem)
-    Bridge.addChild nodeId (renderedNodeId childNode)
-    pure (keyVal, childNode)
-    ) (zip [0..] layoutItems)
-  pure (RenderedContainer widget nodeId keyedChildren)
+setBadge :: Int32 -> Maybe BadgeConfig -> BadgeConfig -> IO ()
+setBadge nodeId old new = do
+  changed old new bdCount (Bridge.setNumProp nodeId Bridge.PropCount . fromIntegral)
+  changed old new bdQuiet (Bridge.setNumProp nodeId Bridge.PropQuiet . Bridge.code)
 
--- | Create a native node from a 'Widget', returning a 'RenderedNode'
--- snapshot. Used for fresh creation (no old node to diff against).
-createRenderedNode :: AnimationState -> Widget -> IO RenderedNode
-createRenderedNode _animState widget@(Text config) = do
-  nodeId <- Bridge.createNode Bridge.NodeText
-  Bridge.setStrProp nodeId Bridge.PropText (tcLabel config)
-  applyFontConfig nodeId (tcFontConfig config)
-  applyTextColor nodeId (tcTextColor config)
-  pure (RenderedLeaf widget nodeId)
-createRenderedNode _animState widget@(Button config) = do
-  nodeId <- Bridge.createNode Bridge.NodeButton
-  Bridge.setStrProp nodeId Bridge.PropText (bcLabel config)
-  Bridge.setHandler nodeId Bridge.EventClick (actionId (bcAction config))
-  applyFontConfig nodeId (bcFontConfig config)
-  applyTextColor nodeId (bcTextColor config)
-  pure (RenderedLeaf widget nodeId)
-createRenderedNode _animState widget@(TextInput config) = do
-  nodeId <- Bridge.createNode Bridge.NodeTextInput
-  Bridge.setStrProp nodeId Bridge.PropText (tiValue config)
-  Bridge.setStrProp nodeId Bridge.PropHint (tiHint config)
-  Bridge.setNumProp nodeId Bridge.PropInputType (Int32.toDouble (inputTypeToInt (tiInputType config)))
-  Bridge.setHandler nodeId Bridge.EventTextChange (onChangeId (tiOnChange config))
-  applyFontConfig nodeId (tiFontConfig config)
-  applyTextColor nodeId (tiTextColor config)
-  when (tiAutoFocus config) $
-    Bridge.setNumProp nodeId Bridge.PropAutoFocus 1.0
-  pure (RenderedLeaf widget nodeId)
-createRenderedNode animState widget@(Column settings) = do
-  let nodeType = if lsScrollable settings
-        then Bridge.NodeScrollView
-        else Bridge.NodeColumn
-  createContainerNode animState widget nodeType (lsWidgets settings)
-createRenderedNode animState widget@(Row settings) = do
-  let nodeType = if lsScrollable settings
-        then Bridge.NodeHorizontalScrollView
-        else Bridge.NodeRow
-  createContainerNode animState widget nodeType (lsWidgets settings)
-createRenderedNode animState widget@(Stack items) =
-  createContainerNode animState widget Bridge.NodeStack items
-createRenderedNode _animState widget@(Image config) = do
-  nodeId <- Bridge.createNode Bridge.NodeImage
-  case icSource config of
-    ImageResource (ResourceName name) -> Bridge.setStrProp nodeId Bridge.PropImageResource name
-    ImageData bytes                   -> Bridge.setImageData nodeId bytes
-    ImageFile path                    -> Bridge.setStrProp nodeId Bridge.PropImageFile (pack path)
-  Bridge.setNumProp nodeId Bridge.PropScaleType (scaleTypeToDouble (icScaleType config))
-  pure (RenderedLeaf widget nodeId)
-createRenderedNode _animState widget@(WebView config) = do
-  nodeId <- Bridge.createNode Bridge.NodeWebView
-  Bridge.setStrProp nodeId Bridge.PropWebViewUrl (wvUrl config)
-  case wvOnPageLoad config of
-    Just action -> Bridge.setHandler nodeId Bridge.EventClick (actionId action)
-    Nothing     -> pure ()
-  pure (RenderedLeaf widget nodeId)
-createRenderedNode _animState widget@(MapView config) = do
-  nodeId <- Bridge.createNode Bridge.NodeMapView
-  Bridge.setNumProp nodeId Bridge.PropMapLat (mvLatitude config)
-  Bridge.setNumProp nodeId Bridge.PropMapLon (mvLongitude config)
-  Bridge.setNumProp nodeId Bridge.PropMapZoom (mvZoom config)
-  Bridge.setNumProp nodeId Bridge.PropMapShowUserLoc
-    (if mvShowUserLocation config then 1.0 else 0.0)
-  case mvOnRegionChange config of
-    Just onChange -> Bridge.setHandler nodeId Bridge.EventTextChange
-                      (onChangeId onChange)
-    Nothing      -> pure ()
-  pure (RenderedLeaf widget nodeId)
-createRenderedNode animState widget@(Styled style child) = do
-  childNode <- createRenderedNode animState child
-  applyStyle (renderedNodeId childNode) style
-  pure (RenderedStyled widget style childNode)
-createRenderedNode animState (Animated config child) = do
-  let normalized = normalizeAnimated config child
-  case normalized of
-    -- normalizeAnimated distributed into a container — render the container directly
-    -- (each child is now individually wrapped in Animated).
-    Column _     -> createRenderedNode animState normalized
-    Row _        -> createRenderedNode animState normalized
-    Stack _      -> createRenderedNode animState normalized
-    -- Everything else (Styled, leaves): wrap in RenderedAnimated for tween interpolation.
-    -- Apply first keyframe's style, register tween if >1 keyframe.
-    _            -> do
-      let finalWidget = Animated config normalized
-          sortedKeyframes = sortBy (comparing kfAt) (anKeyframes config)
-      childNode <- createRenderedNode animState normalized
-      -- Apply the first keyframe's style as the initial visual state
-      case sortedKeyframes of
-        (firstKf : _) -> applyStyle (renderedNodeId childNode) (kfStyle firstKf)
-        []            -> pure ()
-      -- Register tween if there are at least 2 keyframes
-      case sortedKeyframes of
-        (_ : _ : _) ->
-          registerTween animState (renderedNodeId childNode)
-            sortedKeyframes (anDuration config)
-        _ -> pure ()
-      pure (RenderedAnimated finalWidget childNode)
+-- | A text input's fields: as 'setText', keeping the node and so the
+-- cursor, focus and keyboard. We focus it when 'tiAutoFocus' turns on.
+setTextInput :: Int32 -> Maybe TextInputConfig -> TextInputConfig -> IO ()
+setTextInput nodeId old new = do
+  -- Qt only moves the label into the border if it's set before the text.
+  changed old new tiLabel (Bridge.setStrProp nodeId Bridge.PropFieldLabel)
+  changed old new tiValue (Bridge.setStrProp nodeId Bridge.PropText)
+  changed old new tiHint (Bridge.setStrProp nodeId Bridge.PropHint)
+  changed old new tiInputType (Bridge.setNumProp nodeId Bridge.PropInputType . Bridge.code)
+  override old new tiFontConfig (applyFontConfig nodeId)
+  override old new tiTextColor (applyTextColor nodeId)
+  when (tiAutoFocus new && not (any tiAutoFocus old)) $
+    Bridge.setNumProp nodeId Bridge.PropAutoFocus 1
+
+-- | Set the properties of a widget on a node. If there is an old widget, we only
+-- set the properties that changed.
+setWidget :: Int32 -> Maybe Widget -> Widget -> IO ()
+setWidget nodeId old = \case
+  Text new         -> setText nodeId [was | Text was <- old] new
+  Button new       -> setButton nodeId [was | Button was <- old] new
+  Switch new       -> changed [was | Switch was <- old] new swOn (number Bridge.PropChecked . Bridge.code)
+  Badge new        -> setBadge nodeId [was | Badge was <- old] new
+  TextInput new    -> setTextInput nodeId [was | TextInput was <- old] new
+  LazyColumn new   -> setList nodeId [was | LazyColumn was <- old] new
+  Image config | isNothing old -> do
+    case icSource config of
+      ImageResource (ResourceName name) -> string Bridge.PropImageResource name
+      ImageIcon (ResourceName name) color -> string Bridge.PropImageResource name >> applyTextColor nodeId (Just color)
+      ImageData bytes                   -> Bridge.setImageData nodeId bytes
+      ImageFile path                    -> string Bridge.PropImageFile (pack path)
+      ImageStream key                   -> string Bridge.PropImageStream key
+    number Bridge.PropScaleType (Bridge.code (icScaleType config))
+  WebView config | isNothing old -> string Bridge.PropWebViewUrl (wvUrl config)
+  MapView config | isNothing old -> do
+    number Bridge.PropMapLat (mvLatitude config)
+    number Bridge.PropMapLon (mvLongitude config)
+    number Bridge.PropMapZoom (mvZoom config)
+    number Bridge.PropMapShowUserLoc (Bridge.code (mvShowUserLocation config))
+  _                -> pure ()
+  where
+    string = Bridge.setStrProp nodeId
+    number = Bridge.setNumProp nodeId
+
+-- | Get all events that a node handles and the callback IDs.
+handlers :: Node -> [(Bridge.EventType, Int32)]
+handlers node =
+  on Bridge.EventClick actionId (nodeTap node)
+    <> on Bridge.EventLongPress actionId (nodeHold node)
+    <> on Bridge.EventSwipe actionId (nodeSwipe node)
+    <> case nodeWidget node of
+      TextInput config  -> on Bridge.EventTextChange onChangeId (Just (tiOnChange config))
+      MapView config    -> on Bridge.EventTextChange onChangeId (mvOnRegionChange config)
+      LazyColumn config -> on Bridge.EventScrolled onScrollId (lcOnScroll config)
+      WebView config | isNothing (nodeTap node) -> on Bridge.EventClick actionId (wvOnPageLoad config)
+      _                 -> []
+  where on event callbackId = foldMap (\callback -> [(event, callbackId callback)])
 
 -- ---------------------------------------------------------------------------
--- Destroying rendered subtrees
+-- Reusing native nodes
 -- ---------------------------------------------------------------------------
 
--- | Recursively destroy all native nodes in a rendered subtree.
-destroyRenderedSubtree :: RenderedNode -> IO ()
-destroyRenderedSubtree (RenderedLeaf _ nodeId) =
-  Bridge.destroyNode nodeId
-destroyRenderedSubtree (RenderedContainer _ nodeId keyedChildren) = do
-  mapM_ (destroyRenderedSubtree . snd) keyedChildren
-  Bridge.destroyNode nodeId
-destroyRenderedSubtree (RenderedStyled _ _ child) =
-  destroyRenderedSubtree child
-destroyRenderedSubtree (RenderedAnimated _ child) =
-  destroyRenderedSubtree child
+-- | Get the native node type for a widget.
+nodeType :: Widget -> Bridge.NodeType
+nodeType = \case
+  Text _            -> Bridge.NodeText
+  Button _          -> Bridge.NodeButton
+  TextInput _       -> Bridge.NodeTextInput
+  Switch _          -> Bridge.NodeSwitch
+  Badge _           -> Bridge.NodeBadge
+  Image _           -> Bridge.NodeImage
+  WebView _         -> Bridge.NodeWebView
+  MapView _         -> Bridge.NodeMapView
+  Column settings   -> if lsScrollable settings then Bridge.NodeScrollView else Bridge.NodeColumn
+  Row settings      -> if lsScrollable settings then Bridge.NodeHorizontalScrollView else Bridge.NodeRow
+  Stack _           -> Bridge.NodeStack
+  LazyColumn _      -> Bridge.NodeLazyColumn
+  Styled _ w        -> nodeType w
+  Labelled _ w      -> nodeType w
+  Covered _ w       -> nodeType w
+  Animated _ w      -> nodeType w
+  Tappable _ w      -> nodeType w
+  LongPressable _ w -> nodeType w
+  Swipeable _ w     -> nodeType w
+
+-- | Get the children of a 'Column', 'Row' or 'Stack'.
+childrenOf :: Widget -> [LayoutItem]
+childrenOf = \case
+  Column settings -> lsWidgets settings
+  Row settings    -> lsWidgets settings
+  Stack items     -> items
+  _               -> []
+
+-- | Get the settings of a node that we can't remove again, as one bit for each.
+lasting :: Node -> Int
+lasting node = foldl' (\bits has -> 2 * bits + fromEnum has) 0
+  [ isJust (nodeTap node)
+  , isJust (nodeHold node)
+  , isJust (nodeSwipe node)
+  , isJust (nodeLabel node)
+  , any (isJust . lcOnScroll) list
+  , any lcAtEnd list
+  , styled (isJust . wsTouchPassthrough)
+  , control && styled (isJust . wsPadding)
+  , control && styled (\style -> isJust (wsPadding style <|> wsPaddingY style))
+  , control && styled (isJust . wsTextAlign)
+  ]
+  where
+    list = [config | LazyColumn config <- Just (nodeWidget node)]
+    styled check = check (nodeStyle node) || any (any (check . kfStyle) . anKeyframes . fst) (nodeAnimation node)
+    -- The platforms set a padding and an alignment on new ones of these.
+    control = case nodeWidget node of
+      Button _    -> True
+      TextInput _ -> True
+      Switch _    -> True
+      Badge _     -> True
+      _           -> False
+
+-- | Check if the native node of one widget can show another one.
+canShow :: Node -> Node -> Bool
+canShow old new = nodeType (nodeWidget old) == nodeType (nodeWidget new)
+  && (kept == 0 || kept .&. complement (lasting new) == 0)
+  && case nodeWidget old of
+    -- We only set the properties of these on new nodes.
+    Image _   -> unchanged
+    WebView _ -> unchanged
+    MapView _ -> unchanged
+    _         -> True
+  where
+    -- Most nodes have none of these.
+    kept = lasting old
+    unchanged = nodeWidget old == nodeWidget new
 
 -- ---------------------------------------------------------------------------
 -- Incremental diff algorithm
 -- ---------------------------------------------------------------------------
 
--- | Check whether two widgets use the same constructor (node type).
--- Does not compare contents — just the outermost constructor tag.
-sameNodeType :: Widget -> Widget -> Bool
-sameNodeType (Text _)        (Text _)        = True
-sameNodeType (Button _)      (Button _)      = True
-sameNodeType (TextInput _)   (TextInput _)   = True
-sameNodeType (Column a)      (Column b)      = lsScrollable a == lsScrollable b
-sameNodeType (Row a)         (Row b)         = lsScrollable a == lsScrollable b
-sameNodeType (Stack _)       (Stack _)       = True
-sameNodeType (Image _)       (Image _)       = True
-sameNodeType (WebView _)     (WebView _)     = True
-sameNodeType (MapView _)     (MapView _)     = True
-sameNodeType (Styled _ _)    (Styled _ _)    = True
-sameNodeType (Animated _ _)  (Animated _ _)  = True
-sameNodeType _               _               = False
-
--- | Diff the old rendered tree against a new 'Widget' and produce
--- an updated 'RenderedNode', emitting only the necessary bridge calls.
---
--- Cases:
--- 1. No old node -> create from scratch.
--- 2. @newWidget == renderedWidget oldNode@ -> reuse native node entirely (zero work).
--- 3. Same container type, children differ -> keep container, diff children.
--- 4. Same Styled, diff child recursively, re-apply style if changed.
--- 5. Same leaf type but properties differ -> destroy old, create new.
--- 6. Different node type -> destroy old subtree, create new.
-diffRenderNode :: AnimationState -> Maybe RenderedNode -> Widget -> IO RenderedNode
--- Case 1: No previous node — create from scratch.
-diffRenderNode animState Nothing newWidget =
-  createRenderedNode animState newWidget
-
--- Case 2: Exact match — reuse native node entirely.
-diffRenderNode _animState (Just oldNode) newWidget
-  | newWidget == renderedWidget oldNode =
-    pure oldNode
-
--- Case: Animated wrapping a container — normalize (distribute to children) and recurse.
-diffRenderNode animState maybeOld (Animated config child@(Column _)) =
-  diffRenderNode animState maybeOld (normalizeAnimated config child)
-diffRenderNode animState maybeOld (Animated config child@(Row _)) =
-  diffRenderNode animState maybeOld (normalizeAnimated config child)
-diffRenderNode animState maybeOld (Animated config child@(Stack _)) =
-  diffRenderNode animState maybeOld (normalizeAnimated config child)
--- Case: Nested Animated — inner config wins.
-diffRenderNode animState maybeOld (Animated _outerConfig child@(Animated _ _)) =
-  diffRenderNode animState maybeOld child
-
--- Case: Both are Animated (leaf) — diff the child, possibly registering a tween.
-diffRenderNode animState (Just (RenderedAnimated _ oldChildNode)) (Animated newConfig newChild) = do
-  let oldChildWidget = renderedWidget oldChildNode
-      sortedKeyframes = sortBy (comparing kfAt) (anKeyframes newConfig)
-  if sameNodeType oldChildWidget newChild
-    then do
-      -- Same child node type: keep native node, register tween if properties differ
-      if oldChildWidget /= newChild
-        then case sortedKeyframes of
-               (_ : _ : _) ->
-                 registerTween animState (renderedNodeId oldChildNode)
-                   sortedKeyframes (anDuration newConfig)
-               _ -> pure ()
-        else pure ()
-      -- Update the RenderedAnimated to reflect the new target
-      let updatedChildNode = updateRenderedTarget newChild oldChildNode
-      pure (RenderedAnimated (Animated newConfig newChild) updatedChildNode)
-    else do
-      -- Different child type: can't animate, destroy+create
-      destroyRenderedSubtree oldChildNode
-      newChildNode <- createRenderedNode animState newChild
-      pure (RenderedAnimated (Animated newConfig newChild) newChildNode)
-
--- Case 4: Both are Styled — diff child recursively.
-diffRenderNode animState (Just (RenderedStyled _ oldStyle oldChild)) (Styled newStyle newChild) = do
-  diffedChild <- diffRenderNode animState (Just oldChild) newChild
-  let nodeChanged = renderedNodeId diffedChild /= renderedNodeId oldChild
-  if newStyle /= oldStyle || nodeChanged
-    then applyStyle (renderedNodeId diffedChild) newStyle
-    else pure ()
-  pure (RenderedStyled (Styled newStyle newChild) newStyle diffedChild)
-
--- Case 3: Same container type, children may differ — keep container, diff children.
-diffRenderNode animState (Just oldNode@(RenderedContainer _ containerNodeId oldKeyedChildren)) newWidget
-  | sameNodeType (renderedWidget oldNode) newWidget =
-    case newWidget of
-      Column settings        -> diffContainer animState containerNodeId oldKeyedChildren (lsWidgets settings) newWidget
-      Row settings           -> diffContainer animState containerNodeId oldKeyedChildren (lsWidgets settings) newWidget
-      Stack newItems         -> diffContainer animState containerNodeId oldKeyedChildren newItems newWidget
-      -- Non-container but same type at container level shouldn't happen,
-      -- but fall through to destroy+create for safety.
-      _ -> replaceNode animState oldNode newWidget
-
--- Case: Text in-place update — keep native node, only update changed
--- properties.  Avoids destroying and recreating sibling nodes in a
--- Column, which would detach EditText from the view hierarchy and
--- disconnect the IME (see TextInput case below).
-diffRenderNode _animState (Just (RenderedLeaf (Text oldConfig) nodeId)) newWidget@(Text newConfig) = do
-  if tcLabel oldConfig /= tcLabel newConfig
-    then Bridge.setStrProp nodeId Bridge.PropText (tcLabel newConfig)
-    else pure ()
-  if tcFontConfig oldConfig /= tcFontConfig newConfig
-    then applyFontConfig nodeId (tcFontConfig newConfig)
-    else pure ()
-  if tcTextColor oldConfig /= tcTextColor newConfig
-    then applyTextColor nodeId (tcTextColor newConfig)
-    else pure ()
-  pure (RenderedLeaf newWidget nodeId)
-
--- Case: Button in-place update — keep native node, only update changed
--- properties.
-diffRenderNode _animState (Just (RenderedLeaf (Button oldConfig) nodeId)) newWidget@(Button newConfig) = do
-  if bcLabel oldConfig /= bcLabel newConfig
-    then Bridge.setStrProp nodeId Bridge.PropText (bcLabel newConfig)
-    else pure ()
-  if actionId (bcAction oldConfig) /= actionId (bcAction newConfig)
-    then Bridge.setHandler nodeId Bridge.EventClick (actionId (bcAction newConfig))
-    else pure ()
-  if bcFontConfig oldConfig /= bcFontConfig newConfig
-    then applyFontConfig nodeId (bcFontConfig newConfig)
-    else pure ()
-  if bcTextColor oldConfig /= bcTextColor newConfig
-    then applyTextColor nodeId (bcTextColor newConfig)
-    else pure ()
-  pure (RenderedLeaf newWidget nodeId)
-
--- Case: TextInput in-place update — keep native node to preserve
--- cursor position and focus. Only sends bridge calls for properties
--- that actually changed.
-diffRenderNode _animState (Just (RenderedLeaf (TextInput oldConfig) nodeId)) newWidget@(TextInput newConfig) = do
-  if tiValue oldConfig /= tiValue newConfig
-    then Bridge.setStrProp nodeId Bridge.PropText (tiValue newConfig)
-    else pure ()
-  if tiHint oldConfig /= tiHint newConfig
-    then Bridge.setStrProp nodeId Bridge.PropHint (tiHint newConfig)
-    else pure ()
-  if tiInputType oldConfig /= tiInputType newConfig
-    then Bridge.setNumProp nodeId Bridge.PropInputType
-           (Int32.toDouble (inputTypeToInt (tiInputType newConfig)))
-    else pure ()
-  if onChangeId (tiOnChange oldConfig) /= onChangeId (tiOnChange newConfig)
-    then Bridge.setHandler nodeId Bridge.EventTextChange
-           (onChangeId (tiOnChange newConfig))
-    else pure ()
-  if tiFontConfig oldConfig /= tiFontConfig newConfig
-    then applyFontConfig nodeId (tiFontConfig newConfig)
-    else pure ()
-  if tiTextColor oldConfig /= tiTextColor newConfig
-    then applyTextColor nodeId (tiTextColor newConfig)
-    else pure ()
-  pure (RenderedLeaf newWidget nodeId)
-
--- Case 5/6: Same leaf type with different properties, or completely different
--- node types — destroy old and create new.
-diffRenderNode animState (Just oldNode) newWidget =
-  replaceNode animState oldNode newWidget
-
--- | Diff container children by key.  Matches new children against old
--- by resolved 'WidgetKey', so inserting a child at position 0 no longer
--- causes all subsequent children to mismatch.  When all children maintain
--- their native node IDs and ordering, skip the remove/add cycle
--- entirely — this preserves IME state on EditText siblings.
-diffContainer :: AnimationState -> Int32 -> [(Int, RenderedNode)] -> [LayoutItem]
-              -> Widget -> IO RenderedNode
-diffContainer animState containerNodeId oldKeyedChildren newLayoutItems newWidget = do
-  -- Build IntMap from old children's stored keys (first occurrence wins on dup)
-  let oldKeyMap = IntMap.fromList oldKeyedChildren
-  -- Match new children against old by key (index-based for unkeyed items)
-  (diffedKeyedChildren, usedKeySet) <- matchNewChildren animState oldKeyMap newLayoutItems
-  -- Destroy unmatched old children
-  let unusedOld = IntMap.withoutKeys oldKeyMap usedKeySet
-  -- Check if native ordering is stable (same node IDs in same order)
-  let oldIds = map (renderedNodeId . snd) oldKeyedChildren
-  let newIds = map (renderedNodeId . snd) diffedKeyedChildren
-  if oldIds == newIds
-    then
-      -- Stable: only remove+destroy unused old children
-      mapM_ (\oldChild -> do
-        Bridge.removeChild containerNodeId (renderedNodeId oldChild)
-        destroyRenderedSubtree oldChild
-        ) (IntMap.elems unusedOld)
-    else do
-      -- Ordering changed: full remove-all + re-add-all
-      mapM_ (\oldChild -> Bridge.removeChild containerNodeId (renderedNodeId oldChild)) (map snd oldKeyedChildren)
-      mapM_ destroyRenderedSubtree (IntMap.elems unusedOld)
-      mapM_ (\child -> Bridge.addChild containerNodeId (renderedNodeId child)) (map snd diffedKeyedChildren)
-  pure (RenderedContainer newWidget containerNodeId diffedKeyedChildren)
-
--- | Match new children against old children by resolved key.
--- Children without explicit keys use their list index as the key,
--- so they match by position.  Children with explicit keys match by key
--- regardless of position.
-matchNewChildren :: AnimationState -> IntMap RenderedNode
-                 -> [LayoutItem] -> IO ([(Int, RenderedNode)], IntSet)
-matchNewChildren animState oldKeyMap newItems =
-    go IntSet.empty (zip [0..] newItems)
+-- | Render a widget into a new node or into an existing one. An existing node must
+-- be able to show the widget (see 'canShow').
+renderNode :: RenderState -> Maybe RenderedNode -> Node -> IO RenderedNode
+renderNode rs rendered new = do
+  nodeId <- maybe (Bridge.createNode (nodeType (nodeWidget new))) (pure . renderedNodeId) rendered
+  style <- maybe (newNodeStyle nodeId) (pure . renderedStyle) rendered
+  forM_ [config | LazyColumn config <- Just (nodeWidget new)] $ setItems rs nodeId . lcItems
+  unless same $ setWidget nodeId (nodeWidget <$> old) (nodeWidget new)
+  children <- renderChildren rs nodeId (foldMap renderedChildren rendered) (childrenOf (nodeWidget new))
+  unless same $ setWidgetStyle style (nodeStyle new)
+  -- Unchanged nodes need this too, because the animation can end between two renders.
+  animate (rsAnimationState rs) style (nodeAnimation =<< old) (nodeAnimation new)
+  unless same $ do
+    override old new nodeLabel (mapM_ (Bridge.setStrProp nodeId Bridge.PropLabel))
+    when (any nodeCovered old /= nodeCovered new) $ Bridge.setNumProp nodeId Bridge.PropCovered (Bridge.code (nodeCovered new))
+    forM_ (handlers new) $ \handler ->
+      unless (handler `elem` foldMap handlers old) $ uncurry (Bridge.setHandler nodeId) handler
+  pure (RenderedNode nodeId (fromMaybe itself unchanged) style children)
   where
-    go :: IntSet -> [(Int, LayoutItem)]
-       -> IO ([(Int, RenderedNode)], IntSet)
-    go usedKeys [] = pure ([], usedKeys)
-    go usedKeys ((index, layoutItem) : rest) = do
-      let keyVal = resolveKeyAtIndex index layoutItem
-          newChild = liWidget layoutItem
-          maybeOld = if IntSet.member keyVal usedKeys
-                     then Nothing
-                     else IntMap.lookup keyVal oldKeyMap
-      diffedChild <- case maybeOld of
-        Just oldChild ->
-          if sameNodeType (renderedWidget oldChild) newChild
-            then diffRenderNode animState (Just oldChild) newChild
-            else do
-              destroyRenderedSubtree oldChild
-              createRenderedNode animState newChild
-        Nothing ->
-          createRenderedNode animState newChild
-      let usedKeys' = case maybeOld of
-            Just _  -> IntSet.insert keyVal usedKeys
-            Nothing -> usedKeys
-      (restNodes, finalUsed) <- go usedKeys' rest
-      pure ((keyVal, diffedChild) : restNodes, finalUsed)
+    old = renderedShows <$> rendered
+    itself = alone new
+    -- Most nodes don't change, so we compare all settings at once. We keep the old
+    -- ones then, because the garbage collector doesn't have to copy them again.
+    unchanged = mfilter (== itself) old
+    same = isJust unchanged
 
--- | Destroy an old node and create a fresh replacement.
-replaceNode :: AnimationState -> RenderedNode -> Widget -> IO RenderedNode
-replaceNode animState oldNode newWidget = do
-  destroyRenderedSubtree oldNode
-  createRenderedNode animState newWidget
+-- | Diff container children.  A native view loses state like the focus when
+-- we remove it from its parent.  So we only remove the children that are gone
+-- or moved behind others, and insert new ones between those that stay.
+renderChildren :: RenderState -> Int32 -> [(Maybe WidgetKey, RenderedNode)] -> [LayoutItem] -> IO [(Maybe WidgetKey, RenderedNode)]
+renderChildren rs parent = inPlace 0
+  where
+    -- Most children stay in their places. We only search for the others.
+    inPlace index ((oldKey, child) : old) (LayoutItem key widget : new)
+      | node <- unwrap widget, key == oldKey, renderedShows child `canShow` node = do
+          rendered <- renderNode rs (Just child) node
+          ((key, rendered) :) <$> inPlace (index + 1) old new
+    inPlace _ [] [] = pure []
+    inPlace start old new = do
+      let nodes = [(key, unwrap widget) | LayoutItem key widget <- new]
+          (gone, matched) = matchChildren old nodes
+          inOrder latest child = maybe (latest, False) (\(index, _) -> (max latest index, index > latest)) child
+          stay = snd (mapAccumL inOrder (-1) matched)
+          remove child = Bridge.removeChild parent (renderedNodeId child)
+      forM_ gone $ \child -> remove child >> destroyNode rs child
+      sequence_ [remove child | (Just (_, child), False) <- zip matched stay]
+      forM (zip3 [start ..] nodes (zip matched stay)) $ \(index, (key, node), (child, stays)) -> do
+        rendered <- renderNode rs (snd <$> child) node
+        unless stays $ Bridge.addChild parent (renderedNodeId rendered) index
+        pure (key, rendered)
+
+-- | Find an old child for each new one, and return the unused ones and the
+-- index of each match.  Children with a key only match that key.  The others
+-- match by index, counted from the end or else from the start, so that widgets
+-- can come and go between them.
+matchChildren :: [(Maybe WidgetKey, RenderedNode)] -> [(Maybe WidgetKey, Node)] -> ([RenderedNode], [Maybe (Int, RenderedNode)])
+matchChildren old new = (map snd (IntMap.elems left), matched)
+  where
+    (left, matched) = mapAccumL match (IntMap.fromList (zip [0 ..] old)) (zip [0 ..] new)
+    -- Several children can have the same key. We use each child once.
+    match unused (index, (key, node)) = case
+      [ (found, child)
+      | found <- maybe [index + shorter, index] (\(WidgetKey k) -> IntMap.findWithDefault [] k byKey) key
+      , Just (oldKey, child) <- [IntMap.lookup found unused], oldKey == key, renderedShows child `canShow` node ] of
+        first : _ -> (IntMap.delete (fst first) unused, Just first)
+        []        -> (unused, Nothing)
+    shorter = length old - length new
+    byKey = IntMap.fromListWith (flip (<>)) [(k, [index]) | (index, (Just (WidgetKey k), _)) <- zip [0 ..] old]
+
+-- | Destroy a native node and all nodes in it.
+destroyNode :: RenderState -> RenderedNode -> IO ()
+destroyNode rs node = do
+  rows <- lrRows <$> lazyRows rs nodeId
+  mapM_ (destroyNode rs) (map snd (renderedChildren node) <> map snd (Map.elems rows))
+  modifyIORef' (rsLists rs) (Map.delete nodeId)
+  cancelTween (rsAnimationState rs) nodeId
+  Bridge.destroyNode nodeId
+  where nodeId = renderedNodeId node
+
+-- ---------------------------------------------------------------------------
+-- Lazy columns
+-- ---------------------------------------------------------------------------
+
+-- | Set the properties of a lazy column. A new one doesn't jump.
+setList :: Int32 -> Maybe LazyConfig -> LazyConfig -> IO ()
+setList listId old new = do
+  changed old new lcAtEnd (Bridge.setNumProp listId Bridge.PropKeepAtEnd . Bridge.code)
+  when (any ((/= lcJump new) . lcJump) old) $ case jumpTo (lcJump new) of
+    Nothing  -> Bridge.setNumProp listId Bridge.PropScrollToEnd (fromIntegral (jumpCount (lcJump new)))
+    Just key -> forM_ (elemIndex key (zipWith resolveKeyAtIndex [0 ..] (lcItems new))) $
+      Bridge.setNumProp listId Bridge.PropScrollToItem . fromIntegral
+
+-- | Set the items of a lazy column.  With the same keys in
+-- the same places, render the new items into the rows made so far; else
+-- have the platform show the items again, which renders each row's new
+-- item into it.
+setItems :: RenderState -> Int32 -> [LayoutItem] -> IO ()
+setItems rs listId new = do
+  old <- Map.lookup listId <$> readIORef (rsLists rs)
+  let items = Seq.fromList new
+      keys = Seq.mapWithIndex resolveKeyAtIndex
+      rows = foldMap lrRows old
+  modifyIORef' (rsLists rs) (Map.insert listId (LazyRows items rows))
+  if fmap (keys . lrItems) old == Just (keys items)
+    then forM_ (Map.toList rows) $ \(rowId, (position, _)) -> bindLazyRow rs listId rowId position
+    else Bridge.setNumProp listId Bridge.PropItemCount (fromIntegral (length items))
+
+-- | Render a 'LazyColumn''s item into one of its rows, as the platform
+-- asks while it scrolls: into the row with the given node ID, or a new
+-- one for 0.  Gives the row's node ID, or 0 if there is no such list or
+-- item, as after the platform dropped the views.
+bindLazyRow :: RenderState -> Int32 -> Int32 -> Int -> IO Int32
+bindLazyRow rs listId rowId position = changingViews rs $ do
+  LazyRows items rows <- lazyRows rs listId
+  case Seq.lookup position items of
+    Nothing   -> pure 0
+    Just item -> do
+      row <- renderNode rs (snd <$> Map.lookup rowId rows) (unwrap (column [liWidget item]))
+      let shown list = list { lrRows = Map.insert (renderedNodeId row) (position, row) (lrRows list) }
+      renderedNodeId row <$ modifyIORef' (rsLists rs) (Map.adjust shown listId)
+
+-- | The key of a 'LazyColumn''s item, for the platform to keep it on
+-- screen when items before it change: its own, else its position.
+lazyItemKey :: RenderState -> Int32 -> Int -> IO Int
+lazyItemKey rs listId position =
+  maybe position (resolveKeyAtIndex position) . Seq.lookup position . lrItems <$> lazyRows rs listId
+
+-- | Get a number for the views of a 'LazyColumn' item. Items with the same
+-- number have the same views, so a row can show any of them by only changing
+-- their texts. Different views can get the same number. Then the row is
+-- diffed as usual.
+lazyItemShape :: RenderState -> Int32 -> Int -> IO Int
+lazyItemShape rs listId position =
+  maybe 0 (shapeOf . liWidget) . Seq.lookup position . lrItems <$> lazyRows rs listId
+
+-- | Get the items and rows of a list. There are none if it is gone.
+lazyRows :: RenderState -> Int32 -> IO LazyRows
+lazyRows rs listId = Map.findWithDefault (LazyRows Seq.empty Map.empty) listId <$> readIORef (rsLists rs)
+
+-- | Compute a number from the views in a widget and the keys of their
+-- children. Texts and styles don't count.
+shapeOf :: Widget -> Int
+shapeOf widget = foldl mix (fromEnum (nodeType (nodeWidget node))) $ lasting node
+  : concat [[resolveKeyAtIndex i item, shapeOf (liWidget item)] | (i, item) <- zip [0 ..] (childrenOf (nodeWidget node))]
+  where
+    node = unwrap widget
+    mix :: Int -> Int -> Int
+    mix h x = h * 1000003 + x
 
 -- ---------------------------------------------------------------------------
 -- Top-level render entry point
 -- ---------------------------------------------------------------------------
+
+-- | Forget the rendered tree and its tweens, after the platform dropped
+-- their native views.  The next render creates them all again.
+resetRender :: RenderState -> IO ()
+resetRender rs = do
+  writeIORef (rsRenderedTree rs) Nothing
+  writeIORef (rsHalfChanged rs) False
+  writeIORef (rsLists rs) Map.empty
+  writeIORef (ansTweens (rsAnimationState rs)) IntMap.empty
+  writeIORef (ansLoopActive (rsAnimationState rs)) False
+
+-- | Run an action that changes the native views. If a widget throws an exception,
+-- the next render creates all views again. Until then, we have no lists, because
+-- some of their rows may be gone.
+changingViews :: RenderState -> IO a -> IO a
+changingViews rs = (`onException` (writeIORef (rsHalfChanged rs) True >> writeIORef (rsLists rs) Map.empty))
 
 -- | Incremental render: diffs the new widget tree against the previously
 -- rendered tree and emits only the necessary bridge operations.
@@ -547,16 +485,15 @@ replaceNode animState oldNode newWidget = do
 -- On the first call (no previous tree), performs a full creation.
 -- On subsequent calls, reuses unchanged native nodes.
 renderWidget :: RenderState -> Widget -> IO ()
-renderWidget rs widget = do
+renderWidget rs widget = changingViews rs $ do
+  halfChanged <- readIORef (rsHalfChanged rs)
+  when halfChanged $ Bridge.clear >> resetRender rs
   oldTree <- readIORef (rsRenderedTree rs)
-  newTree <- diffRenderNode (rsAnimationState rs) oldTree widget
-  -- Set root if this is the first render or the root node changed.
-  case oldTree of
-    Nothing -> Bridge.setRoot (renderedNodeId newTree)
-    Just old
-      | renderedNodeId old /= renderedNodeId newTree ->
-          Bridge.setRoot (renderedNodeId newTree)
-      | otherwise -> pure ()
+  let node = unwrap widget
+      kept = [tree | tree <- oldTree, renderedShows tree `canShow` node]
+  when (isNothing kept) $ mapM_ (destroyNode rs) oldTree
+  newTree <- renderNode rs kept node
+  when (isNothing kept) $ Bridge.setRoot (renderedNodeId newTree)
   writeIORef (rsRenderedTree rs) (Just newTree)
 
 -- ---------------------------------------------------------------------------
@@ -564,24 +501,24 @@ renderWidget rs widget = do
 -- ---------------------------------------------------------------------------
 
 -- | Dispatch a native click event to the registered Haskell callback.
--- Logs an error to stderr if the callbackId is not found.
 dispatchEvent :: RenderState -> Int32 -> IO ()
-dispatchEvent rs callbackId = do
-  maybeAction <- lookupAction (rsActionState rs) callbackId
-  case maybeAction of
-    Just action -> action
-    Nothing     -> hPutStrLn stderr $
-      "dispatchEvent: unknown callback ID " ++ show callbackId
+dispatchEvent rs callbackId =
+  call "dispatchEvent" callbackId id =<< lookupAction (rsActionState rs) callbackId
 
 -- | Dispatch a native text-change event to the registered Haskell callback.
--- The caller ('Hatter.haskellOnUITextChange') triggers a re-render
+-- The caller ('Hatter.Entry.haskellOnUITextChange') triggers a re-render
 -- after dispatch; the diff algorithm updates TextInput nodes in-place
 -- so the native widget is preserved (no cursor reset or flicker).
--- Logs an error to stderr if the callbackId is not found.
 dispatchTextEvent :: RenderState -> Int32 -> Text -> IO ()
-dispatchTextEvent rs callbackId newText = do
-  maybeAction <- lookupTextAction (rsActionState rs) callbackId
-  case maybeAction of
-    Just action -> action newText
-    Nothing     -> hPutStrLn stderr $
-      "dispatchTextEvent: unknown callback ID " ++ show callbackId
+dispatchTextEvent rs callbackId newText =
+  call "dispatchTextEvent" callbackId ($ newText) =<< lookupTextAction (rsActionState rs) callbackId
+
+-- | Dispatch where a list is, by the platform's number for it.
+dispatchScrollEvent :: RenderState -> Int32 -> Int -> IO ()
+dispatchScrollEvent rs callbackId position = case [p | p <- [minBound .. maxBound], fromEnum p == position] of
+  p : _ -> call "dispatchScrollEvent" callbackId ($ p) =<< lookupScrollAction (rsActionState rs) callbackId
+  []    -> platformLog ("dispatchScrollEvent: unknown position " <> pack (show position))
+
+-- | Call a registered callback. If there is none, we log the ID.
+call :: Text -> Int32 -> (callback -> IO ()) -> Maybe callback -> IO ()
+call who callbackId = maybe (platformLog (who <> ": unknown callback ID " <> pack (show callbackId)))

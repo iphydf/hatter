@@ -29,10 +29,10 @@ import Hatter.AppContext (AppContext(..))
 import Hatter.Widget
   ( Widget(..)
   , TextConfig(..)
-  , ButtonConfig(..)
   , WidgetStyle(..)
   , defaultStyle
   , column
+  , button
   )
 
 -- | Unsafely create a KeyframeAt, assuming the value is in [0,1].
@@ -71,12 +71,7 @@ main = do
                     , tcFontConfig = Nothing
                     , tcTextColor = Nothing
                     }
-            , Button ButtonConfig
-                { bcLabel = "Trigger Keyframe"
-                , bcAction = triggerAction
-                , bcFontConfig = Nothing
-                , bcTextColor = Nothing
-                }
+            , button "Trigger Keyframe" triggerAction
             ]
           else column
             [ Text TextConfig
@@ -84,12 +79,7 @@ main = do
                 , tcFontConfig = Nothing
                 , tcTextColor = Nothing
                 }
-            , Button ButtonConfig
-                { bcLabel = "Trigger Keyframe"
-                , bcAction = triggerAction
-                , bcFontConfig = Nothing
-                , bcTextColor = Nothing
-                }
+            , button "Trigger Keyframe" triggerAction
             ]
       app = MobileApp
         { maContext     = loggingMobileContext

@@ -42,13 +42,12 @@ hatter's `cross-deps.nix`.
 
 ### 1. Static iserv-proxy-interpreter
 
-Link iserv-proxy-interpreter as a static PIE binary so QEMU can run it
+Link iserv-proxy-interpreter as a static binary so QEMU can run it
 without Android's `/system/bin/linker64`:
 
 ```nix
 iserv-proxy = pkgs.haskell.lib.appendConfigureFlags super.iserv-proxy [
   "--ghc-option=-optl-static"
-  "--ghc-option=-optl-pie"
   # ... other flags below
 ];
 ```
@@ -74,86 +73,13 @@ implementations where `dlerror()` returns "libdl.a is a stub". GHC's RTS
 linker can't parse LLVM bitcode.
 
 Replace it with a native-ELF `libdl.a` that implements `dlsym` by walking
-the binary's `.dynsym` table. This requires two companion linker flags on
-iserv-proxy:
+the binary's `.symtab` table (`nix/th-support/dl_impl.c`). We read the table
+from `/proc/self/exe`, because LLD 21 makes no `.dynsym` in a static link. This
+only works if iserv-proxy:
 
-- `--export-dynamic`: populates `.dynsym` with all symbols
-- `--hash-style=sysv`: provides `DT_HASH` (our dlsym reads `nchain` from it
-  to know the symbol count)
-
-Full C implementation (`dl_impl.c`):
-
-```c
-#include <stddef.h>
-#include <string.h>
-#include <elf.h>
-#include <stdint.h>
-
-/* _DYNAMIC is provided by the linker when --export-dynamic is used. */
-extern Elf64_Dyn _DYNAMIC[] __attribute__((weak));
-
-static Elf64_Sym  *g_symtab  = NULL;
-static const char *g_strtab  = NULL;
-static uint32_t    g_nsyms   = 0;
-static int         g_inited  = 0;
-
-static void init_symtab(void) {
-    Elf64_Dyn *d;
-    g_inited = 1;
-    if (!_DYNAMIC) return;
-    for (d = _DYNAMIC; d->d_tag != DT_NULL; d++) {
-        switch (d->d_tag) {
-        case DT_SYMTAB:
-            g_symtab = (Elf64_Sym *)(uintptr_t)d->d_un.d_ptr;
-            break;
-        case DT_STRTAB:
-            g_strtab = (const char *)(uintptr_t)d->d_un.d_ptr;
-            break;
-        case DT_HASH: {
-            /* SysV hash: uint32_t nbuckets, nchain.
-             * nchain == total symbols in .dynsym. */
-            uint32_t *h = (uint32_t *)(uintptr_t)d->d_un.d_ptr;
-            g_nsyms = h[1];
-            break;
-        }
-        }
-    }
-}
-
-void *dlopen(const char *filename, int flags) {
-    (void)filename; (void)flags;
-    return (void *)(uintptr_t)1;  /* fake non-NULL handle */
-}
-
-char *dlerror(void) { return NULL; }
-
-void *dlsym(void *handle, const char *symbol) {
-    uint32_t i;
-    (void)handle;
-    if (!g_inited) init_symtab();
-    if (!g_symtab || !g_strtab || g_nsyms == 0) return NULL;
-    for (i = 0; i < g_nsyms; i++) {
-        if (g_symtab[i].st_shndx != SHN_UNDEF &&
-            g_symtab[i].st_name  != 0 &&
-            strcmp(g_strtab + g_symtab[i].st_name, symbol) == 0) {
-            return (void *)(uintptr_t)g_symtab[i].st_value;
-        }
-    }
-    return NULL;
-}
-
-int dlclose(void *handle) { (void)handle; return 0; }
-
-void *dlvsym(void *handle, const char *s, const char *v) {
-    (void)v;
-    return dlsym(handle, s);
-}
-
-int dladdr(const void *addr, void *info) {
-    (void)addr; (void)info;
-    return 0;
-}
-```
+- Isn't stripped (`dontStrip`).
+- Isn't a PIE. Our `dlsym` returns the symbol values as addresses.
+- Keeps the library code that only splices call (`--no-gc-sections`).
 
 ### 3. mmap wrapper (`--wrap=mmap`) — the key fix
 
@@ -217,9 +143,7 @@ compiler and linked into iserv-proxy:
 libdlNative = pkgs.runCommand "libdl-native-android" {
   nativeBuildInputs = [ androidPkgs.stdenv.cc ];
 } ''
-  cat > dl_impl.c <<'EOF'
-  ... (dl_impl.c contents above)
-  EOF
+  cp ${./th-support/dl_impl.c} dl_impl.c
 
   cat > mmap_wrapper.c <<'MEOF'
   ... (mmap_wrapper.c contents above)
@@ -340,9 +264,7 @@ All the flags together on the iserv-proxy override:
 ```nix
 iserv-proxy = pkgs.haskell.lib.appendConfigureFlags super.iserv-proxy [
   "--ghc-option=-optl-static"            # static binary
-  "--ghc-option=-optl-pie"               # position-independent
-  "--ghc-option=-optl-Wl,--export-dynamic"  # populate .dynsym
-  "--ghc-option=-optl-Wl,--hash-style=sysv" # DT_HASH for dlsym
+  "--ghc-option=-optl-Wl,--no-gc-sections" # keep what only splices call
   "--ghc-option=-optl-Wl,--wrap=mmap"    # mmap interception
   "--ghc-option=-optl-lmmap_wrapper"     # link mmap wrapper lib
   "--extra-lib-dirs=${gmpStatic}/lib"

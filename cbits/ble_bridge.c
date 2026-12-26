@@ -14,13 +14,9 @@
  * never left waiting on a connection that can not happen.
  */
 
+#include "Hatter.h"
 #include "BleBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI exports (dispatch results back to Haskell) */
-extern void haskellOnBleConnectionEvent(void *ctx, int32_t event);
-extern void haskellOnBleGattResult(void *ctx, int32_t operation, int32_t status,
-                                   const uint8_t *data, int32_t length);
 
 static int32_t (*g_check_adapter_impl)(void) = NULL;
 static void (*g_start_scan_impl)(void *, const char *) = NULL;
@@ -94,15 +90,14 @@ int32_t ble_check_adapter(void)
     return BLE_ADAPTER_ON;
 }
 
-void ble_start_scan(void *ctx, const char *service_uuid_filter)
+void ble_start_scan(void *ctx, const char *filters)
 {
     if (g_start_scan_impl) {
-        g_start_scan_impl(ctx, service_uuid_filter);
+        g_start_scan_impl(ctx, filters);
         return;
     }
     /* Desktop stub: no-op (no fabricated devices) */
-    fprintf(stderr, "[BleBridge stub] ble_start_scan(filter=%s) -> no-op\n",
-            service_uuid_filter ? service_uuid_filter : "(none)");
+    fprintf(stderr, "[BleBridge stub] ble_start_scan(filters=%s) -> no-op\n", filters ? filters : "(none)");
 }
 
 void ble_stop_scan(void)

@@ -8,27 +8,31 @@
  * Compiled by Xcode, not GHC.
  */
 
+#include "Hatter.h"
 #include "RedrawBridge.h"
 #include <dispatch/dispatch.h>
-#include <os/log.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 
 #define LOG_TAG "RedrawBridge"
-static os_log_t g_log;
+#include "LogIOS.h"
 
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (renders the UI tree) */
-extern void haskellRenderUI(void *ctx);
+/* Whether a redraw is waiting for the main thread. It shows all changes made
+ * until then, so one is enough. */
+static atomic_bool g_waiting;
 
 static void redraw_on_main(void *ctx)
 {
+    atomic_store(&g_waiting, false);
     haskellRenderUI(ctx);
 }
 
 static void ios_request_redraw(void *ctx)
 {
     LOGI("ios_request_redraw()");
-    dispatch_async_f(dispatch_get_main_queue(), ctx, redraw_on_main);
+    if (!atomic_exchange(&g_waiting, true)) {
+        dispatch_async_f(dispatch_get_main_queue(), ctx, redraw_on_main);
+    }
 }
 
 /* ---- Public API ---- */
@@ -39,8 +43,6 @@ static void ios_request_redraw(void *ctx)
  */
 void setup_ios_redraw_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     redraw_register_impl(ios_request_redraw);
 
     LOGI("iOS redraw bridge initialized");

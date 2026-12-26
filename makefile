@@ -7,12 +7,12 @@ test:
 	cabal test -j --ghc-options $(OPTIMIZATION)
 
 test-emulator:
-	nix-build nix/emulator.nix -o result-emulator
-	./result-emulator/bin/test-lifecycle
+	nix-build nix/ci.nix -A emulator-aarch64 -o result-emulator-aarch64
+	./result-emulator-aarch64/bin/test-all
 
 test-simulator:
-	nix-build nix/simulator.nix -o result-simulator
-	./result-simulator/bin/test-lifecycle-ios
+	nix-build nix/ci.nix -A simulator-all -o result-simulator-all
+	./result-simulator-all/bin/test-all-ios
 
 haddock:
 	cabal haddock all

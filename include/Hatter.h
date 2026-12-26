@@ -1,6 +1,7 @@
 #ifndef HATTER_H
 #define HATTER_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* GHC RTS initialization (call before any Haskell function) */
@@ -20,6 +21,9 @@ void hatter_hs_init(const char *rts_opts);
  * Call after hs_init(). Returns an opaque pointer to be passed to
  * all subsequent haskell* calls. */
 void *haskellRunMain(void);
+
+/* Get the pointer that haskellRunMain() returned, or NULL before that. */
+void *hatter_context(void);
 
 /* Platform-aware logging (Android logcat / Apple os_log / stderr) */
 void hatterLog(const char *msg);
@@ -48,11 +52,31 @@ void haskellRenderUI(void *ctx);
 void haskellOnUIEvent(void *ctx, int32_t callbackId);
 
 /* Dispatch a text change event. Fires the text-change callback
- * registered for the given callbackId with the new text value.
- * Does NOT re-render (avoids cursor/flicker issues).
+ * registered for the given callbackId with the new text value,
+ * then re-renders.
  * ctx must be a pointer returned by haskellRunMain(). */
 void haskellOnUITextChange(void *ctx, int32_t callbackId, const char *text);
 
+/* Dispatch the position of a list. position is the number of a ListPosition. */
+void haskellOnUIScroll(void *ctx, int32_t callbackId, int32_t position);
+
+/* Forget all native views. Platforms call this after they dropped the views. The
+ * next haskellRenderUI() creates new ones. */
+void haskellResetUI(void *ctx);
+
+/* Tell the app that the user pressed Back. Returns 0 if the platform has to handle
+ * this, or 1 if the app did. */
+int32_t haskellOnBack(void *ctx);
+
+/* Render an item of a LazyColumn into the row rowId, or into a new one if this is 0.
+ * Returns the node ID of the row, or 0 if there is nothing to show. */
+int32_t haskellOnLazyBind(void *ctx, int32_t listId, int32_t rowId, int32_t position);
+
+/* Get the key of a LazyColumn item. */
+int64_t haskellLazyItemKey(void *ctx, int32_t listId, int32_t position);
+
+/* Get the shape of a LazyColumn item. Items of the same shape can share a row. */
+int64_t haskellLazyItemShape(void *ctx, int32_t listId, int32_t position);
 
 /* Log the detected system locale via platformLog.
  * Called from platform bridges after setSystemLocale(). */
@@ -74,6 +98,11 @@ void setAppFilesDir(const char *path);
  * or falls back to "." (current directory) on desktop. */
 const char* getAppFilesDir(void);
 
+/* Register a function that gets the 32 bytes of the database key from the platform's
+ * keystore. The first time, it makes the key. It returns 0 if the keystore failed.
+ * Keystores can take seconds. We call this on the thread that asks for the key. */
+void database_key_register_impl(int (*impl)(unsigned char *key));
+
 /* Set the device model string. Called by platform bridges during init,
  * before haskellRunMain(). The caller owns the memory (must be strdup'd). */
 void setDeviceModel(const char *value);
@@ -81,6 +110,20 @@ void setDeviceModel(const char *value);
 /* Get the device model string. Returns the value set by setDeviceModel(),
  * or falls back to "desktop". */
 const char* getDeviceModel(void);
+
+/* Set the name the user gave the device. Called by platform bridges during
+ * init. The caller owns the memory (must be strdup'd). */
+void setDeviceName(const char *value);
+
+/* Get the device's name. Returns the value set by setDeviceName(), or falls
+ * back to the model. */
+const char* getDeviceName(void);
+
+/* Set the OS name, e.g. "Android". Called by platform bridges during init. */
+void setDeviceSystem(const char *value);
+
+/* Get the OS name, or "" where the platform doesn't say. */
+const char* getDeviceSystem(void);
 
 /* Set the OS version string. Called by platform bridges during init. */
 void setDeviceOsVersion(const char *value);
@@ -94,6 +137,13 @@ void setDeviceScreenDensity(const char *value);
 /* Get the screen density string, or "1.0" on desktop. */
 const char* getDeviceScreenDensity(void);
 
+/* Set how many layout units make a dp. Called by platform bridges during init,
+ * where that isn't the screen density. */
+void setDeviceLayoutDensity(const char *value);
+
+/* Get how many layout units make a dp, or the screen density if it isn't set. */
+const char* getDeviceLayoutDensity(void);
+
 /* Set the screen width (pixels) as a string. */
 void setDeviceScreenWidth(const char *value);
 
@@ -105,6 +155,12 @@ void setDeviceScreenHeight(const char *value);
 
 /* Get the screen height string, or "0" on desktop. */
 const char* getDeviceScreenHeight(void);
+
+/* Set what draws the app's window, e.g. "OpenGL: <renderer>" or "software". */
+void setDeviceGraphics(const char *value);
+
+/* Get what draws the app's window, or "" where the platform doesn't say. */
+const char* getDeviceGraphics(void);
 
 /* Log all device info fields via platformLog.
  * Called from platform bridges after setDevice*() calls. */
@@ -178,6 +234,12 @@ void haskellOnDialogResult(void *ctx, int32_t requestId, int32_t actionCode);
  * acc: horizontal accuracy in metres.
  * ctx must be a pointer returned by haskellRunMain(). */
 void haskellOnLocationUpdate(void *ctx, double lat, double lon, double alt, double acc);
+
+/* Dispatch a network status change from native code back to Haskell.
+ * connected: 1 or 0.
+ * transport: NETWORK_TRANSPORT_* code from NetworkStatusBridge.h.
+ * ctx must be a pointer returned by haskellRunMain(). */
+void haskellOnNetworkStatusChange(void *ctx, int connected, int transport);
 
 /* Auth session status codes */
 #define AUTH_SESSION_SUCCESS    0
@@ -297,5 +359,26 @@ void haskellOnBottomSheetResult(void *ctx, int32_t requestId, int32_t actionCode
  * timestampMs: frame timestamp in milliseconds.
  * ctx must be a pointer returned by haskellRunMain(). */
 void haskellOnAnimationFrame(void *ctx, double timestampMs);
+
+/* End all animations at once and show their last keyframes, without a render.
+ * ctx must be a pointer returned by haskellRunMain(). */
+void haskellEndAnimations(void *ctx);
+
+/* Dispatch a tap on the notification with this key. */
+void haskellOnNotificationOpened(void *ctx, const char *key);
+
+/* Dispatch a button of a call notification: 0 answers, 1 declines and 2 hangs up. */
+void haskellOnCallButton(void *ctx, const char *key, int32_t button);
+
+/* Dispatch a push event. kind is one of the PUSH_* codes from PushBridge.h. */
+void haskellOnPush(void *ctx, int32_t kind, const char *token, const char *text,
+                   const uint8_t *message, int32_t length);
+
+/* Dispatch a file that the user picked. path is a copy for the app, and name is
+ * the name of the original. */
+void haskellOnFilePicked(void *ctx, const char *path, const char *name, int64_t size);
+
+/* Dispatch a picture that the user picked. It is a square PNG. */
+void haskellOnPicturePicked(void *ctx, const uint8_t *png, int32_t length);
 
 #endif /* HATTER_H */

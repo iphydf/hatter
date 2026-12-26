@@ -58,7 +58,7 @@ redrawView startedRef _userState = do
   when (not started) $ do
     writeIORef startedRef True
     -- Start C-level timer: 3 ticks, 3 seconds apart.
-    -- The context was stored by redraw_store_ctx() in renderView.
+    -- The context was stored by redraw_store_ctx() in newAppContext.
     c_startPeriodicRedraw 3 3
   count <- CInt.toInt <$> c_getPeriodicCounter
   platformLog ("view rebuilt: count=" <> pack (show count))

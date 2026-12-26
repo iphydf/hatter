@@ -2,7 +2,7 @@
 # Android files directory test: install files-dir APK, launch app,
 # verify the app files directory path is retrieved and file I/O works.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, FILES_DIR_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

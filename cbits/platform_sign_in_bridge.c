@@ -11,17 +11,9 @@
  * rather than stored as a global, allowing multiple contexts to coexist.
  */
 
+#include "Hatter.h"
 #include "PlatformSignInBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI export (called from desktop stub to dispatch result back) */
-extern void haskellOnPlatformSignInResult(void *ctx, int32_t requestId,
-                                           int32_t statusCode,
-                                           const char *identityToken,
-                                           const char *userId,
-                                           const char *email,
-                                           const char *fullName,
-                                           int32_t provider);
 
 static void (*g_start_impl)(void *, int32_t, int32_t) = NULL;
 

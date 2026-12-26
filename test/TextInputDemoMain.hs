@@ -30,6 +30,7 @@ textInputDemoView onWeightChange onNameChange = pure $ column
   [ Text TextConfig { tcLabel = "TextInput Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
   , TextInput TextInputConfig
       { tiInputType  = InputNumber
+      , tiLabel      = ""
       , tiHint       = "enter weight (kg)"
       , tiValue      = ""
       , tiOnChange   = onWeightChange
@@ -39,8 +40,9 @@ textInputDemoView onWeightChange onNameChange = pure $ column
       }
   , TextInput TextInputConfig
       { tiInputType  = InputText
+      , tiLabel      = "Name"
       , tiHint       = "enter name"
-      , tiValue      = ""
+      , tiValue      = "Ada"
       , tiOnChange   = onNameChange
       , tiFontConfig = Nothing
       , tiTextColor  = Nothing

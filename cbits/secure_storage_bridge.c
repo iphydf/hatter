@@ -11,14 +11,11 @@
  * rather than stored as a global, allowing multiple contexts to coexist.
  */
 
+#include "Hatter.h"
 #include "SecureStorageBridge.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* Haskell FFI export (called from desktop stub to dispatch result back) */
-extern void haskellOnSecureStorageResult(void *ctx, int32_t requestId,
-                                         int32_t statusCode, const char *value);
 
 static void (*g_write_impl)(void *, int32_t, const char *, const char *) = NULL;
 static void (*g_read_impl)(void *, int32_t, const char *) = NULL;

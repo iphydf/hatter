@@ -14,8 +14,9 @@ import Hatter
   )
 import Hatter.AppContext (AppContext)
 import Hatter.Widget
-  ( ButtonConfig(..), InputType(..), LayoutSettings(..), TextConfig(..)
+  ( InputType(..), LayoutSettings(..), TextConfig(..)
   , TextInputConfig(..), Widget(..), item, row
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -41,6 +42,7 @@ scrollTextInputView save back onWeight onNotes = pure $ Column (LayoutSettings
   [ item (Text TextConfig { tcLabel = "Enter data", tcFontConfig = Nothing, tcTextColor = Nothing })
   , item (TextInput TextInputConfig
       { tiInputType  = InputNumber
+      , tiLabel      = ""
       , tiHint       = "Weight (kg)"
       , tiValue      = ""
       , tiOnChange   = onWeight
@@ -50,6 +52,7 @@ scrollTextInputView save back onWeight onNotes = pure $ Column (LayoutSettings
       })
   , item (TextInput TextInputConfig
       { tiInputType  = InputText
+      , tiLabel      = ""
       , tiHint       = "Notes"
       , tiValue      = ""
       , tiOnChange   = onNotes
@@ -58,9 +61,7 @@ scrollTextInputView save back onWeight onNotes = pure $ Column (LayoutSettings
       , tiAutoFocus  = False
       })
   , item (row
-    [ Button ButtonConfig
-        { bcLabel = "Save", bcAction = save, bcFontConfig = Nothing, bcTextColor = Nothing }
-    , Button ButtonConfig
-        { bcLabel = "Back", bcAction = back, bcFontConfig = Nothing, bcTextColor = Nothing }
+    [ button "Save" save
+    , button "Back" back
     ])
   ] True)

@@ -20,3 +20,8 @@ ios/include/
 
 # Stray command-output logs
 *.log
+
+# The browser host's npm packages, Angular's cache and the bridge's numbers
+node_modules/
+.angular/
+browser/host/src/app/bridge.ts

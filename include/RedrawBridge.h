@@ -5,6 +5,8 @@
  * Platform-agnostic redraw bridge.
  *
  * Allows background Haskell threads to request a UI re-render.
+ * We also request one after every answer from the platform, such as a
+ * dialog result.
  * On mobile platforms, this posts work to the main/UI thread
  * (required for JNI on Android, main queue on iOS/watchOS).
  * On desktop (no platform registered), calls haskellRenderUI directly.
@@ -22,7 +24,7 @@ void request_redraw(void *ctx);
 void redraw_register_impl(void (*impl)(void *));
 
 /* Store the Haskell context pointer for use by start_periodic_redraw().
- * Called from Hatter.hs during renderView. */
+ * We call it when we create the context. */
 void redraw_store_ctx(void *ctx);
 
 /* Test helper: create a background OS thread that calls request_redraw()

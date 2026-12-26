@@ -12,6 +12,7 @@ import Data.Text (pack)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -21,12 +22,13 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
-import Hatter.Http (HttpState(..), HttpRequest(..), HttpResponse(..), HttpMethod(..), HttpError(..), performRequest)
+import Hatter.Http (HttpState, HttpRequest(..), HttpResponse(..), HttpMethod(..), HttpError(..), performRequest)
 import Hatter.Widget
   ( ButtonConfig(..)
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -58,7 +60,7 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef httpStateRef (Just (acHttpState appCtx))
+  writeIORef httpStateRef (Just (userHttpState (acUserState appCtx)))
   pure ctxPtr
 
 -- | Builds a Column with a label and a "Send Request" button.
@@ -67,10 +69,5 @@ httpDemoView :: Action -> IO Widget
 httpDemoView onSendRequest = do
   pure $ column
     [ Text TextConfig { tcLabel = "HTTP Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-    , Button ButtonConfig
-        { bcLabel = "Send Request"
-        , bcAction = onSendRequest
-        , bcFontConfig = Nothing
-        , bcTextColor = Nothing
-        }
+    , button "Send Request" onSendRequest
     ]

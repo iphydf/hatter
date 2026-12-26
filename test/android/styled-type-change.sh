@@ -10,7 +10,7 @@
 #   2. After switch, ScreenB renders with STYLED_BUTTON
 #   3. The background color (setBackgroundColor) is applied to the new node
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, STYLED_TYPE_CHANGE_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -109,7 +109,7 @@ fi
 # Check if bgColor was applied AFTER the switch.
 # If the bug exists, the diff skips applyStyle for the new Button node,
 # so no setStrProp bgColor call appears in post-switch logcat.
-# The JNI logs "setStrProp(node=N, bgColor="...")" when applyStyle fires.
+# Hatter logs "setStrProp(node=N, bgColor="...")" when applyStyle fires.
 if grep -q 'bgColor' "$LOGCAT_FILE" 2>/dev/null; then
     echo "PASS: bgColor applied after switch (style applied to new node)"
 else

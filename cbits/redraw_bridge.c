@@ -12,6 +12,7 @@
  * non-threaded RTS (the scheduler only runs during JNI callbacks).
  */
 
+#include "Hatter.h"
 #include "RedrawBridge.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,9 +25,6 @@
 #include <unistd.h>
 #define SLEEP_SECS(n) sleep((unsigned)(n))
 #endif
-
-/* Haskell FFI export (renders the UI tree) */
-extern void haskellRenderUI(void *ctx);
 
 /* hatterLog (defined in platform_log.c) — platform-aware logging */
 extern void hatterLog(const char *msg);

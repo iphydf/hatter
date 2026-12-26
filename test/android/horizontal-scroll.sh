@@ -2,7 +2,7 @@
 # Android horizontal scroll test: install horizontal-scroll APK, assert HorizontalScrollView
 # renders, swipe left to reveal "Reached End" button, tap it.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, HORIZONTAL_SCROLL_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -43,7 +43,7 @@ fi
 
 # Swipe left multiple times to reveal Reached End button (20 items to scroll past)
 echo "=== Swipe left to reveal Reached End ==="
-for swipe_n in 1 2 3 4 5 6 7 8; do
+for _ in 1 2 3 4 5 6 7 8; do
     "$ADB" -s "$EMULATOR_SERIAL" shell input swipe 900 540 100 540 300
     sleep 1
 done

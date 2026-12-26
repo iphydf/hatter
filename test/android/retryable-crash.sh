@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# retryable-crash.sh OUTPUT_FILE
+# retryable-crash.sh CRASH_LOG
 #
 # Classifies a detected Android app crash so the test harness (run_with_retry in
-# nix/emulator-all.nix) knows whether retrying is worthwhile. It is only called
-# once a "^FATAL:" line has already been seen in OUTPUT_FILE, so a crash did
+# nix/emulator.nix) knows whether retrying is worthwhile. It is only called
+# once the app is in CRASH_LOG, Android's log of crashes, so a crash did
 # happen; this decides whether that crash is transient or deterministic.
 #
 # Why this exists: the CI emulator is x86_64, but the app ships arm64-v8a /
@@ -18,19 +18,20 @@
 # Exit 1: deterministic, do not retry.
 set -u
 
-output_file="${1:?usage: retryable-crash.sh OUTPUT_FILE}"
+crash_log="${1:?usage: retryable-crash.sh CRASH_LOG}"
 
 # Deterministic failures: a missing/unloadable native library, an unresolved
 # symbol, or a deliberate abort (RTS panic, assertion) recur every attempt.
-if grep -qE "UnsatisfiedLinkError|dlopen failed|cannot locate symbol|SIGABRT" "$output_file" 2>/dev/null; then
+if grep -qE "UnsatisfiedLinkError|dlopen failed|cannot locate symbol|SIGABRT" "$crash_log" 2>/dev/null; then
     exit 1
 fi
 
 # A runtime segfault on this translated emulator is dominated by the
 # ndk_translation flake. Treat any SIGSEGV / fatal signal as retryable.
-if grep -qE "SIGSEGV|Fatal signal" "$output_file" 2>/dev/null; then
+if grep -qE "SIGSEGV|Fatal signal" "$crash_log" 2>/dev/null; then
     exit 0
 fi
 
-# Any other unrecognised FATAL: be conservative and do not retry.
+# Any other crash, such as an uncaught exception in Java: be conservative and
+# do not retry.
 exit 1

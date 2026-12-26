@@ -9,6 +9,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -18,12 +19,13 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
-import Hatter.AuthSession (AuthSessionResult(..), AuthSessionState(..), startAuthSession)
+import Hatter.AuthSession (AuthSessionResult(..), AuthSessionState, startAuthSession)
 import Hatter.Widget
   ( ButtonConfig(..)
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -51,17 +53,12 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef authStateRef (Just (acAuthSessionState appCtx))
+  writeIORef authStateRef (Just (userAuthSessionState (acUserState appCtx)))
   pure ctxPtr
 
 -- | Builds a Column with a label and a "Start Login" button.
 authSessionDemoView :: Action -> IO Widget
 authSessionDemoView onStartLogin = pure $ column
   [ Text TextConfig { tcLabel = "AuthSession Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Start Login"
-      , bcAction     = onStartLogin
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Start Login" onStartLogin
   ]

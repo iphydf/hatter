@@ -14,33 +14,20 @@
 , consumerCabalFile ? null
 , consumerCabal2Nix ? null
 , hpkgs ? (_: _: {})       # consumer haskellPackages overrides
-, hatterSrc ? null          # hatter source tree (builds hatter as a normal dep)
+, hatterSrc                 # hatter source tree (builds hatter as a normal dep)
 , deviceCpu ? null          # optional CPU target for C compilations (issue #216)
 }:
 let
   pkgs = import sources.nixpkgs {};
 
-  unwitchOverride = self: super: {
-    unwitch = self.callCabal2nix "unwitch" (builtins.fetchTarball {
-      url = "https://github.com/jappeace/unwitch/archive/2759bdd153f293e0e6524d0170e861e51302caa4.tar.gz";
-      sha256 = "sha256:BGxZ1CQGIYP/gg/J9jua2/wSEH4qq7bW91qooNELUlI=";
-    }) {};
+  # Apps don't use the tests, docs and profiling libraries of their packages.
+  libraryOnlyOverride = self: super: {
+    mkDerivation = args: super.mkDerivation (args // {
+      doCheck = false;
+      doHaddock = false;
+      enableLibraryProfiling = false;
+    });
   };
-
-  # Build hatter as a regular haskellPackages derivation from local source.
-  # Executables and tests are stripped to avoid pulling in test-framework deps.
-  hatterOverride = self: super:
-    if hatterSrc != null then {
-      hatter = pkgs.haskell.lib.overrideCabal
-        (self.callCabal2nix "hatter" hatterSrc {})
-        (old: {
-          postPatch = (old.postPatch or "") + ''
-            sed -i '/^executable /,$d' hatter.cabal
-            sed -i '/^test-suite /,$d' hatter.cabal
-          '';
-          doCheck = false;
-        });
-    } else {};
 
   # Issue #216: Inject -mcpu into C compilations of Haskell dependencies
   # (e.g. sqlite3.c in direct-sqlite) to avoid ARMv8.4+ instructions.
@@ -53,10 +40,10 @@ let
       });
     } else {};
 
-  nativeHaskellPkgs = pkgs.haskellPackages.override {
+  nativeHaskellPkgs = (import ./ghc.nix pkgs).override {
     overrides = pkgs.lib.composeManyExtensions [
-      unwitchOverride
-      hatterOverride
+      (import ./hatter-library.nix { inherit pkgs hatterSrc; })
+      libraryOnlyOverride
       deviceCpuOverride
       hpkgs
     ];
@@ -70,21 +57,7 @@ let
     haskellPkgs = nativeHaskellPkgs;
   };
 
-  # When hatterSrc is provided, add the hatter package to the collected deps
-  # so its .a and .conf are available for linking.
-  hatterDep = if hatterSrc != null then [ nativeHaskellPkgs.hatter ] else [];
-
-  # Hatter's own non-boot dependencies — always included so mkIOSLib's
-  # raw GHC invocation can find them even without a consumer cabal file.
-  hatterOwnDeps = [
-    nativeHaskellPkgs.unwitch
-    nativeHaskellPkgs.uuid-types
-    nativeHaskellPkgs.hashable
-    nativeHaskellPkgs.random
-    nativeHaskellPkgs.splitmix
-  ];
-
 in import ./collect-deps.nix {
   inherit pkgs ghc ghcPkgCmd;
-  deps = resolvedDeps ++ hatterDep ++ hatterOwnDeps;
+  deps = resolvedDeps;
 }

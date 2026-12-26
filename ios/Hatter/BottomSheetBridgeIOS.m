@@ -10,17 +10,12 @@
  */
 
 #import <UIKit/UIKit.h>
-#import <os/log.h>
+#import "PresentIOS.h"
+#include "Hatter.h"
 #include "BottomSheetBridge.h"
 
 #define LOG_TAG "BottomSheetBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnBottomSheetResult(void *ctx, int32_t requestId, int32_t actionCode);
+#include "LogIOS.h"
 
 /* ---- Bottom sheet implementation ---- */
 
@@ -64,18 +59,7 @@ static void ios_bottom_sheet_show(void *ctx, int32_t requestId,
 
     /* Present on the topmost view controller */
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindowScene *scene = (UIWindowScene *)[[UIApplication sharedApplication].connectedScenes anyObject];
-        UIWindow *window = scene.windows.firstObject;
-        UIViewController *rootVC = window.rootViewController;
-
-        /* Walk up presented controllers to find the topmost */
-        while (rootVC.presentedViewController) {
-            rootVC = rootVC.presentedViewController;
-        }
-
-        if (rootVC) {
-            [rootVC presentViewController:sheet animated:YES completion:nil];
-        } else {
+        if (!hatter_present(sheet)) {
             LOGE("bottom_sheet_show: no root view controller to present on");
             haskellOnBottomSheetResult(ctx, requestId, BOTTOM_SHEET_DISMISSED);
         }
@@ -90,8 +74,6 @@ static void ios_bottom_sheet_show(void *ctx, int32_t requestId,
  */
 void setup_ios_bottom_sheet_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     bottom_sheet_register_impl(ios_bottom_sheet_show);
 
     LOGI("iOS bottom sheet bridge initialized");

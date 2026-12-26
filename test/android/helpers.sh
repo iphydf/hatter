@@ -2,7 +2,7 @@
 # Common helper functions for Android emulator test scripts.
 # Source this file; do not run directly.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB             — path to adb binary
 #   EMULATOR_SERIAL — e.g. emulator-5554
 #   PACKAGE         — me.jappie.hatter
@@ -18,6 +18,9 @@ install_apk() {
     # Remove leftover package from a previous test that may have exited early.
     # All test APKs share the same package name but may have different signing keys.
     "$ADB" -s "$EMULATOR_SERIAL" uninstall "$PACKAGE" 2>/dev/null || true
+    # The UI bridge logs each change to a view, which the tests look for,
+    # only when asked before the app starts.
+    "$ADB" -s "$EMULATOR_SERIAL" shell setprop log.tag.UIBridge D
     local install_ok=0
     for attempt in 1 2 3; do
         if "$ADB" -s "$EMULATOR_SERIAL" install -t "$apk_path" 2>&1; then
@@ -37,7 +40,7 @@ install_apk() {
 
 # Fatal patterns that indicate the app crashed.
 # When any of these appear in logcat, further retries are pointless.
-FATAL_PATTERNS="UnsatisfiedLinkError|dlopen failed|cannot locate symbol|SIGABRT|SIGSEGV|Fatal signal"
+FATAL_PATTERNS="UnsatisfiedLinkError|dlopen failed|cannot locate symbol|SIGABRT|SIGSEGV|Fatal signal|Process: $PACKAGE, PID"
 
 # check_fatal_logcat
 # Checks logcat for fatal crash indicators.
@@ -55,7 +58,7 @@ check_fatal_logcat() {
     # out before matching, otherwise any test that waits longer than
     # the 10s fatal-check interval (async-oom's slow hs_init on
     # armv7a) is spuriously reported as crashed.
-    if grep -v 'dlerror set to' "$logcat_poll" 2>/dev/null | grep -qE "$FATAL_PATTERNS"; then
+    if grep -v 'dlerror set to' "$logcat_poll" 2>/dev/null | grep -E "$FATAL_PATTERNS" > /dev/null; then
         echo ""
         echo "=== FATAL: App crashed ==="
         # Print the full logcat so the debuggerd native backtrace,
@@ -115,9 +118,52 @@ wait_for_logcat() {
     return 1
 }
 
-# tap_button BUTTON_TEXT
+# turn_screen ROTATION
+# Turns the screen: 0 upright, 1 sideways, with auto-rotate off. Through
+# the settings, as every Android version has them (cmd window's
+# user-rotation came with Android 12).
+turn_screen() {
+    "$ADB" -s "$EMULATOR_SERIAL" shell settings put system accelerometer_rotation 0
+    "$ADB" -s "$EMULATOR_SERIAL" shell settings put system user_rotation "$1"
+}
+
+# screenshot NAME
+# Saves the screen as NAME.png in SCREENSHOT_DIR, if that's set.
+screenshot() {
+    if [ -n "${SCREENSHOT_DIR:-}" ]; then
+        mkdir -p "$SCREENSHOT_DIR"
+        "$ADB" -s "$EMULATOR_SERIAL" exec-out screencap -p > "$SCREENSHOT_DIR/$1.png" || true
+    fi
+}
+
+# capture
+# Writes the pixels on the screen to screen.raw and prints the width.
+capture() {
+    "$ADB" -s "$EMULATOR_SERIAL" exec-out screencap > "$WORK_DIR/screen.raw"
+    # The header has 4 numbers: width, height, format and colour space.
+    od -An -tu4 -N4 "$WORK_DIR/screen.raw" | tr -d ' '
+}
+
+# pixel X Y
+# Prints the colour of a pixel on the screen in hex.
+pixel() {
+    local width
+    width=$(capture)
+    od -An -tx1 -j $((16 + ($2 * width + $1) * 4)) -N3 "$WORK_DIR/screen.raw" | tr -d ' '
+}
+
+# lines TOP BOTTOM
+# Prints a hash of these lines of the screen.
+lines() {
+    local width
+    width=$(capture)
+    od -An -tx1 -j $((16 + $1 * width * 4)) -N $((($2 - $1) * width * 4)) "$WORK_DIR/screen.raw" | sha256sum
+}
+
+# tap_button BUTTON_TEXT [RIGHT MILLISECONDS]
 # Uses uiautomator dump to find a button by text, extract its bounds,
 # compute the centre, and issue an adb input tap.
+# With RIGHT, the finger stays down and moves this many pixels to the right.
 tap_button() {
     local button_text="$1"
     local dump_file="$WORK_DIR/ui_tap.xml"
@@ -165,7 +211,11 @@ tap_button() {
     tap_x=$(( (left + right) / 2 ))
     tap_y=$(( (top + bottom) / 2 ))
     echo "Tapping '$button_text' at ($tap_x, $tap_y)"
-    "$ADB" -s "$EMULATOR_SERIAL" shell input tap "$tap_x" "$tap_y"
+    if [ $# -gt 1 ]; then
+        "$ADB" -s "$EMULATOR_SERIAL" shell input swipe "$tap_x" "$tap_y" "$((tap_x + $2))" "$tap_y" "$3"
+    else
+        "$ADB" -s "$EMULATOR_SERIAL" shell input tap "$tap_x" "$tap_y"
+    fi
     return 0
 }
 
@@ -183,6 +233,27 @@ assert_logcat() {
         # shellcheck disable=SC2034  # set for caller
         EXIT_CODE=1
     fi
+}
+
+# wait_for_ui_text TEXT TIMEOUT_SECONDS
+# Polls the uiautomator view hierarchy until an on-screen node shows TEXT.
+# Returns 0 once it does, 1 on timeout.
+wait_for_ui_text() {
+    local text="$1"
+    local timeout_seconds="$2"
+    local dump_file="$WORK_DIR/ui_wait.xml"
+    local elapsed=0
+    while [ $elapsed -lt "$timeout_seconds" ]; do
+        if "$ADB" -s "$EMULATOR_SERIAL" shell uiautomator dump /data/local/tmp/ui.xml 2>&1 | grep -q "dumped" \
+            && "$ADB" -s "$EMULATOR_SERIAL" pull /data/local/tmp/ui.xml "$dump_file" >/dev/null 2>&1 \
+            && grep -qF "text=\"$text\"" "$dump_file"; then
+            return 0
+        fi
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+    echo "WARNING: no on-screen node with text=\"$text\" after ${timeout_seconds}s"
+    return 1
 }
 
 # assert_ui_text TEXT LABEL

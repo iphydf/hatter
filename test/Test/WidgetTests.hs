@@ -1,82 +1,40 @@
--- | Widget rendering and callback dispatch tests:
--- UI, ScrollView, Stack, TextInput, Image, WebView, Styled, TextAlignment, Colors.
+-- | Tests for widgets. We check the calls to the platform and the events from it.
 module Test.WidgetTests
-  ( uiTests
-  , scrollViewTests
-  , stackTests
-  , textInputTests
-  , imageTests
-  , webViewTests
-  , mapViewTests
-  , styledTests
-  , textAlignTests
+  ( eventTests
+  , sendingTests
+  , constructorTests
   , colorTests
   ) where
 
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import Data.ByteString qualified as BS
+import Control.Monad (forM_)
 import Data.IORef (newIORef, readIORef, modifyIORef')
+import Data.List (isInfixOf)
 import Hatter
-  ( MobileApp(..)
-  , UserState(..)
-  , Action(..)
+  ( Action(..)
   , OnChange(..)
+  , OnScroll(..)
+  , ListPosition(..)
   , createAction
   , createOnChange
+  , createOnScroll
   )
+import Hatter.UIBridge (EventType(..), FontStyle(..), NumProp(..), StrProp(..), styleCode, unlimited)
 import Hatter.Widget
-  ( ButtonConfig(..)
-  , Color(..)
-  , coloredText
-  , FontConfig(..)
-  , ImageConfig(..)
-  , ImageSource(..)
-  , InputType(..)
-  , LayoutItem(..)
-  , LayoutSettings(..)
-  , MapViewConfig(..)
-  , ResourceName(..)
-  , ScaleType(..)
-  , TextAlignment(..)
-  , TextConfig(..)
-  , TextInputConfig(..)
-  , WebViewConfig(..)
-  , Widget(..)
-  , WidgetStyle(..)
-  , colorFromText
-  , colorToHex
-  , column
-  , defaultStyle
-  , item
-  , row
-  , scrollColumn
-  , scrollRow
-  )
-import Hatter.Render (RenderState(..), RenderedNode(..), renderWidget, dispatchEvent, dispatchTextEvent)
-import Hatter.Permission (newPermissionState)
-import Hatter.PlatformSignIn (newPlatformSignInState)
-import Hatter.SecureStorage (newSecureStorageState)
-import Hatter.Ble (newBleState)
-import Hatter.Dialog (newDialogState)
-import Hatter.Location (newLocationState)
-import Hatter.AuthSession (newAuthSessionState)
-import Hatter.Camera (newCameraState)
-import Hatter.BottomSheet (newBottomSheetState)
-import Hatter.Http (newHttpState)
-import Hatter.Animation (newAnimationState)
-import Hatter.NetworkStatus (newNetworkStatusState)
-import Test.Helpers (withActions, testApp)
+import Hatter.Render (RenderState(..), RenderedNode(..), renderWidget, dispatchEvent, dispatchTextEvent, dispatchScrollEvent)
+import Hatter.SystemStyle (SystemColors(..), SystemFonts(..), SystemStyle(..), baselineStyle, systemStyle)
+import Test.Helpers (callsFor, captureStderr, withActions)
+import Text.Printf (printf)
 
-uiTests :: TestTree
-uiTests = testGroup "UI"
+eventTests :: TestTree
+eventTests = testGroup "Events"
   [ testCase "callback dispatch fires registered action" $ do
       ref <- newIORef (0 :: Int)
       (clickHandle, rs) <- withActions $
         createAction (modifyIORef' ref (+ 1))
-      let widget = Button ButtonConfig
-            { bcLabel = "click me", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
+      let widget = button "click me" clickHandle
       renderWidget rs widget
       dispatchEvent rs (actionId clickHandle)
       count <- readIORef ref
@@ -90,10 +48,8 @@ uiTests = testGroup "UI"
         hB <- createAction (modifyIORef' refB (const True))
         pure (hA, hB)
       let widget = row
-            [ Button ButtonConfig
-                { bcLabel = "A", bcAction = handleA, bcFontConfig = Nothing, bcTextColor = Nothing }
-            , Button ButtonConfig
-                { bcLabel = "B", bcAction = handleB, bcFontConfig = Nothing, bcTextColor = Nothing }
+            [ button "A" handleA
+            , button "B" handleB
             ]
       renderWidget rs widget
       -- Only fire A
@@ -107,168 +63,151 @@ uiTests = testGroup "UI"
       b' <- readIORef refB
       b' @?= True
 
-  , testCase "re-render preserves callback handles" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      -- First render
-      renderWidget rs (Button ButtonConfig
-        { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
-      -- Second render (same handle)
-      renderWidget rs (Button ButtonConfig
-        { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
+  , testCase "text callback fires with correct value" $ do
+      ref <- newIORef ("" :: String)
+      (changeHandle, rs) <- withActions $
+        createOnChange (\t -> modifyIORef' ref (const (show t)))
+      renderWidget rs (TextInput field { tiOnChange = changeHandle })
+      dispatchTextEvent rs (onChangeId changeHandle) "hello"
+      val <- readIORef ref
+      val @?= show ("hello" :: String)
 
-  , testCase "dispatching unknown callback ID logs error" $ do
+  , testCase "events for unknown callbacks and positions are only logged" $ do
       ((), rs) <- withActions (pure ())
-      renderWidget rs (Text TextConfig { tcLabel = "no buttons", tcFontConfig = Nothing, tcTextColor = Nothing })
-      -- Should not throw (logs to stderr)
-      dispatchEvent rs 42
-      dispatchEvent rs 999
+      ((), out) <- captureStderr $ do
+        dispatchEvent rs 90001
+        dispatchTextEvent rs 90001 "ignored"
+        dispatchScrollEvent rs 90001 0
+        dispatchScrollEvent rs 1 90001
+      -- Other tests write to stderr at the same time, so we look for our number.
+      length (filter ("90001" `isInfixOf`) (lines out)) @?= 4
 
-  , testCase "nested widget tree renders without error" $ do
-      ((handleA, handleB), rs) <- withActions $ do
-        hA <- createAction (pure ())
-        hB <- createAction (pure ())
-        pure (hA, hB)
-      let widget = column
-            [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-            , row
-              [ Button ButtonConfig
-                  { bcLabel = "a", bcAction = handleA, bcFontConfig = Nothing, bcTextColor = Nothing }
-              , column
-                [ Text TextConfig { tcLabel = "nested", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Button ButtonConfig
-                    { bcLabel = "b", bcAction = handleB, bcFontConfig = Nothing, bcTextColor = Nothing }
-                ]
-              ]
-            , Text TextConfig { tcLabel = "footer", tcFontConfig = Nothing, tcTextColor = Nothing }
-            ]
-      -- Should not throw — exercises all node types
-      renderWidget rs widget
-
-  , testCase "testApp view returns a widget" $ do
-      dummyPermState <- newPermissionState
-      dummySecureStorageState <- newSecureStorageState
-      dummyBleState  <- newBleState
-      dummyDialogState <- newDialogState
-      dummyLocationState <- newLocationState
-      dummyAuthSessionState <- newAuthSessionState
-      dummyCameraState <- newCameraState
-      dummyBottomSheetState <- newBottomSheetState
-      dummyHttpState <- newHttpState
-      dummyNetworkStatusState <- newNetworkStatusState
-      dummyAnimationState <- newAnimationState
-      dummyPlatformSignInState <- newPlatformSignInState
-      let dummyUserState = UserState
-            { userPermissionState    = dummyPermState
-            , userSecureStorageState = dummySecureStorageState
-            , userBleState           = dummyBleState
-            , userDialogState        = dummyDialogState
-            , userLocationState      = dummyLocationState
-            , userAuthSessionState   = dummyAuthSessionState
-            , userCameraState        = dummyCameraState
-            , userBottomSheetState   = dummyBottomSheetState
-            , userHttpState          = dummyHttpState
-            , userNetworkStatusState = dummyNetworkStatusState
-            , userAnimationState     = dummyAnimationState
-            , userPlatformSignInState = dummyPlatformSignInState
-            , userRequestRedraw      = pure ()
-            }
-      app <- testApp
-      widget <- maView app dummyUserState
-      -- testApp returns a Text widget
-      case widget of
-        Text _          -> pure ()
-        Column _        -> assertFailure "expected Text, got Column"
-        Button _        -> assertFailure "expected Text, got Button"
-        TextInput _     -> assertFailure "expected Text, got TextInput"
-        Image _         -> assertFailure "expected Text, got Image"
-        WebView _       -> assertFailure "expected Text, got WebView"
-        MapView _       -> assertFailure "expected Text, got MapView"
-        Row _           -> assertFailure "expected Text, got Row"
-        Stack _         -> assertFailure "expected Text, got Stack"
-        Styled _ _      -> assertFailure "expected Text, got Styled"
-        Animated _ _    -> assertFailure "expected Text, got Animated"
+  , testCase "a list tells where it is" $ do
+      heard <- newIORef []
+      (change, rs) <- withActions $ createOnScroll (\p -> modifyIORef' heard (p :))
+      mapM_ (dispatchScrollEvent rs (onScrollId change)) [1, 0, 2, 3, 4]
+      readIORef heard >>= (@?= [ListBoth, ListEnd, ListStart, ListMiddle])
   ]
 
--- | Tests for scrollable Column (formerly ScrollView).
--- These exercise the Haskell render path shared by both Android and iOS —
--- the platform bridge (JNI / UIKit) receives UI_NODE_SCROLL_VIEW (5) and
--- is responsible for mapping it to a native scroll container.
-scrollViewTests :: TestTree
-scrollViewTests = testGroup "ScrollView"
-  [ testCase "scrollable Column renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs (Column (LayoutSettings
-        [ item (Text TextConfig { tcLabel = "item 1", tcFontConfig = Nothing, tcTextColor = Nothing })
-        , item (Text TextConfig { tcLabel = "item 2", tcFontConfig = Nothing, tcTextColor = Nothing })
-        ] True))
+field :: TextInputConfig
+field = TextInputConfig
+  { tiInputType = InputText, tiLabel = "", tiHint = "", tiValue = "", tiOnChange = OnChange 1
+  , tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
 
-  , testCase "button inside scrollable Column fires its callback" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Column (LayoutSettings
-        [ item (Button ButtonConfig
-            { bcLabel = "press me", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }) ]
-        True)
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
+-- | Get the calls of the UI stub for the node of a widget, without the node ID. If
+-- there are more widgets, they come before this one.
+sent :: [Widget] -> Widget -> IO [String]
+sent before widget = do
+  ((), rs) <- withActions (pure ())
+  mapM_ (renderWidget rs) before
+  ((), out) <- captureStderr (renderWidget rs widget)
+  node <- maybe (assertFailure "nothing is rendered") (pure . renderedNodeId) =<< readIORef (rsRenderedTree rs)
+  pure (map (clean . break (== '(') . drop (length ("[UIBridge stub] " :: String))) (callsFor node out))
+  where
+    clean (function, arguments) = function <> "(" <> withoutSign (drop 1 (dropWhile (/= ' ') arguments))
+    -- C prints NaN as nan, -nan or -nan(ind).
+    withoutSign arguments
+      | "nan" `isInfixOf` arguments = reverse (dropWhile (/= '=') (reverse arguments)) <> "nan)"
+      | otherwise = arguments
 
-  , testCase "scrollable Column with nested Column renders and dispatches correctly" $ do
-      ref <- newIORef False
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (const True))
-      renderWidget rs $ Column (LayoutSettings
-        [ item (column
-          [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-          , Button ButtonConfig
-              { bcLabel = "action", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
-          ])
-        ] True)
-      dispatchEvent rs (actionId clickHandle)
-      fired <- readIORef ref
-      fired @?= True
+string :: StrProp -> String -> String
+string prop = printf "setStrProp(prop=%d, value=\"%s\")" (fromEnum prop)
 
-  , testCase "re-render inside scrollable Column preserves callbacks" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Column (LayoutSettings [item (Button ButtonConfig
-        { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })] True)
-      renderWidget rs $ Column (LayoutSettings [item (Button ButtonConfig
-        { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })] True)
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
+number :: NumProp -> Double -> String
+number prop value = printf "setNumProp(prop=%d, value=%s)" (fromEnum prop) (if isNaN value then "nan" else printf "%.2f" value :: String)
 
-  , testCase "scrollable flag change recreates native node" $ do
-      ((), rs) <- withActions (pure ())
-      let nonScrollable = column [Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }]
-      renderWidget rs nonScrollable
-      tree1 <- readIORef (rsRenderedTree rs)
-      let nodeId1 = case tree1 of
-            Just (RenderedContainer _ nid _) -> nid
-            Just (RenderedLeaf _ nid)        -> nid
-            Just (RenderedStyled _ _ _)      -> -1
-            Just (RenderedAnimated _ _)      -> -1
-            Nothing                          -> -1
-      let scrollable = Column (LayoutSettings [item (Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing })] True)
-      renderWidget rs scrollable
-      tree2 <- readIORef (rsRenderedTree rs)
-      let nodeId2 = case tree2 of
-            Just (RenderedContainer _ nid _) -> nid
-            Just (RenderedLeaf _ nid)        -> nid
-            Just (RenderedStyled _ _ _)      -> -2
-            Just (RenderedAnimated _ _)      -> -2
-            Nothing                          -> -2
-      assertBool "node ID should change when scrollable changes" (nodeId1 /= nodeId2)
+handler :: EventType -> Int -> String
+handler event = printf "setHandler(event=%d, callback=%d)" (fromEnum event)
 
-  , testCase "scrollColumn creates a scrollable Column" $ do
+sendingTests :: TestTree
+sendingTests = testGroup "What widgets send to the platform"
+  [ testCase "a new widget sends all fields" $ forM_
+      [ ( Text TextConfig { tcLabel = "a", tcFontConfig = Just (fontOfSize 12) { fontWeight = FontBold, fontSlant = FontItalic }, tcTextColor = Just red }
+        , [string PropText "a", number PropFontSize 12, number PropFontStyle (styleCode [StyleBold, StyleItalic]), string PropColor "#ffff0000"] )
+      , (go Destructive False, [string PropText "go", number PropEmphasis 3, number PropEnabled 0, handler EventClick 1])
+      , (switch True (Action 1), [number PropChecked 1, handler EventClick 1])
+      , (Badge BadgeConfig { bdCount = 3, bdQuiet = True }, [number PropCount 3, number PropQuiet 1])
+      , ( TextInput field { tiInputType = InputNumber, tiLabel = "name", tiHint = "hint", tiValue = "80", tiAutoFocus = True }
+        , [ string PropFieldLabel "name", string PropText "80", string PropHint "hint", number PropInputType 1, number PropAutoFocus 1
+          , handler EventTextChange 1 ] )
+      , (picture (ImageResource (ResourceName "icon")), [string PropImageResource "icon", number PropScaleType 1])
+      , (picture (ImageIcon (ResourceName "icon") red), [string PropImageResource "icon", string PropColor "#ffff0000", number PropScaleType 1])
+      , (picture (ImageData "png"), ["setImageData(3 bytes)", number PropScaleType 1])
+      , (picture (ImageFile "a.png"), [string PropImageFile "a.png", number PropScaleType 1])
+      , (picture (ImageStream "call"), [string PropImageStream "call", number PropScaleType 1])
+      , (WebView WebViewConfig { wvUrl = "https://example.com", wvOnPageLoad = Just (Action 1) }, [string PropWebViewUrl "https://example.com", handler EventClick 1])
+      , ( MapView MapViewConfig { mvLatitude = 52.5, mvLongitude = 4.5, mvZoom = 12, mvShowUserLocation = True, mvOnRegionChange = Just (OnChange 1) }
+        , [ number PropMapLat 52.5, number PropMapLon 4.5, number PropMapZoom 12, number PropMapShowUserLoc 1, handler EventTextChange 1 ] )
+      , ( LazyColumn LazyConfig { lcItems = map (item . text) ["a", "b"], lcAtEnd = True, lcOnScroll = Just (OnScroll 1), lcJump = Jump 1 Nothing }
+        , [number PropItemCount 2, number PropKeepAtEnd 1, handler EventScrolled 1] )
+      , ( Labelled "name" . Swipeable (Action 3) . LongPressable (Action 2) . Tappable (Action 1) $ text "a"
+        , [string PropText "a", string PropLabel "name", handler EventClick 1, handler EventLongPress 2, handler EventSwipe 3] )
+      , (Covered True (text "a"), [string PropText "a", number PropCovered 1])
+      , (Covered False (text "a"), [string PropText "a"])
+      , (Styled defaultStyle { wsTouchPassthrough = Just True } (text "a"), [string PropText "a", number PropTouchPassthrough 1])
+      , (Styled defaultStyle (text "a"), [string PropText "a"])
+      ] $ \(widget, calls) -> sent [] widget >>= (@?= calls)
+
+  , testCase "a widget that changes only sends the changed fields" $ forM_
+      [ (text "a", text "a", [])
+      , (text "a", text "b", [string PropText "b"])
+      , ( Text TextConfig { tcLabel = "a", tcFontConfig = Just (fontOfSize 12), tcTextColor = Just red }, text "a"
+        , [number PropFontSize nan, string PropColor ""] )
+      , (go Secondary True, go Primary True, [number PropEmphasis 0])
+      , (go Primary False, go Primary True, [number PropEnabled 1])
+      , (go Primary True, button "went" (Action 1), [string PropText "went", number PropEmphasis 1])
+      , (switch True (Action 1), switch True (Action 1), [])
+      , (switch True (Action 1), switch False (Action 2), [number PropChecked 0, handler EventClick 2])
+      , (badge 3, Badge BadgeConfig { bdCount = 3, bdQuiet = True }, [number PropQuiet 1])
+      , (badge 3, badge 4, [number PropCount 4])
+      , (Labelled "Back" (text "a"), Labelled "Back" (text "a"), [])
+      , (Labelled "Back" (text "a"), Labelled "Close" (text "a"), [string PropLabel "Close"])
+      , (text "a", Covered True (text "a"), [number PropCovered 1])
+      , (Covered True (text "a"), Covered False (text "a"), [number PropCovered 0])
+      , (TextInput field, TextInput field { tiAutoFocus = True }, [number PropAutoFocus 1])
+      , (TextInput field { tiAutoFocus = True }, TextInput field { tiAutoFocus = True, tiValue = "b" }, [string PropText "b"])
+      , (TextInput field { tiAutoFocus = True }, TextInput field, [])
+      , (list (Jump 0 Nothing), list (Jump 0 Nothing), [])
+      , (list (Jump 0 Nothing), list (Jump 1 Nothing), [number PropScrollToEnd 1])
+      , (list (Jump 0 Nothing), list (Jump 1 (Just 9)), [number PropScrollToItem 1])
+      , (list (Jump 0 Nothing), list (Jump 1 (Just 8)), [])
+      ] $ \(old, new, calls) -> sent [old] new >>= (@?= calls)
+
+  , testCase "a style sends its fields, and the defaults when they are gone" $ forM_
+      [ (defaultStyle { wsPadding = Just 8 }, [number PropPadding 8, number PropPaddingY 8], [number PropPadding 0, number PropPaddingY 0])
+      , (defaultStyle { wsPaddingY = Just 8 }, [number PropPaddingY 8], [number PropPaddingY 0])
+      , (defaultStyle { wsTextAlign = Just AlignEnd }, [number PropGravity 2], [number PropGravity 0])
+      , (defaultStyle { wsWidth = Just 8 }, [number PropWidth 8], [number PropWidth nan])
+      , (defaultStyle { wsHeight = Just 8 }, [number PropHeight 8], [number PropHeight nan])
+      , (defaultStyle { wsWeight = Just 2 }, [number PropWeight 2], [number PropWeight nan])
+      , (defaultStyle { wsAlignSelf = Just SelfStretch }, [number PropAlignSelf 3], [number PropAlignSelf nan])
+      , (defaultStyle { wsMargin = Just 8 }, [number PropMargin 8], [number PropMargin nan])
+      , (defaultStyle { wsMaxWidth = Just 8 }, [number PropMaxWidth 8], [number PropMaxWidth unlimited])
+      , (defaultStyle { wsMaxLines = Just 2 }, [number PropMaxLines 2], [number PropMaxLines unlimited])
+      , (defaultStyle { wsTranslateX = Just 8 }, [number PropTranslateX 8], [number PropTranslateX 0])
+      , (defaultStyle { wsTranslateY = Just 8 }, [number PropTranslateY 8], [number PropTranslateY 0])
+      , (defaultStyle { wsBackgroundColor = Just red }, [string PropBgColor "#ffff0000"], [string PropBgColor ""])
+      , (defaultStyle { wsBorderColor = Just red }, [string PropBorderColor "#ffff0000"], [string PropBorderColor ""])
+      , (defaultStyle { wsCorners = Just (rounded 8) }, corners 8 [nan, nan, nan, nan], corners 0 [nan, nan, nan, nan])
+      , (defaultStyle { wsCorners = Just (Corners 1 2 3 4) }, corners 0 [1, 2, 3, 4], corners 0 [nan, nan, nan, nan])
+      ] $ \(style, calls, gone) -> do
+        sent [text "a"] (Styled style (text "a")) >>= (@?= calls)
+        sent [Styled style (text "a")] (text "a") >>= (@?= gone)
+  ]
+  where
+    red = Color 255 0 0 255
+    nan = 0 / 0
+    go emphasis enabled = Button ButtonConfig
+      { bcLabel = "go", bcAction = Action 1, bcFontConfig = Nothing, bcTextColor = Nothing, bcEmphasis = emphasis, bcEnabled = enabled }
+    list jump = LazyColumn LazyConfig
+      { lcItems = [keyedItem 7 (text "a"), keyedItem 9 (text "b")], lcAtEnd = False, lcOnScroll = Nothing, lcJump = jump }
+    picture source = Image ImageConfig { icSource = source, icScaleType = ScaleFill }
+    corners radius each = number PropCornerRadius radius
+      : zipWith number [PropCornerTopLeft, PropCornerTopRight, PropCornerBottomRight, PropCornerBottomLeft] each
+
+constructorTests :: TestTree
+constructorTests = testGroup "Constructors"
+  [ testCase "scrollColumn creates a scrollable Column" $ do
       let widget = scrollColumn
             [ Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
             , Text TextConfig { tcLabel = "b", tcFontConfig = Nothing, tcTextColor = Nothing }
@@ -287,424 +226,15 @@ scrollViewTests = testGroup "ScrollView"
         [ item (Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing })
         , item (Text TextConfig { tcLabel = "b", tcFontConfig = Nothing, tcTextColor = Nothing })
         ] True)
-
-  , testCase "scrollColumn button dispatches correctly" $ do
-      ref <- newIORef False
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (const True))
-      renderWidget rs $ scrollColumn
-        [ Button ButtonConfig
-            { bcLabel = "click", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
-        ]
-      dispatchEvent rs (actionId clickHandle)
-      fired <- readIORef ref
-      fired @?= True
   ]
 
--- | Tests for the Stack widget (z-order overlay container).
-stackTests :: TestTree
-stackTests = testGroup "Stack"
-  [ testCase "Stack renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs (Stack
-        [ item (Text TextConfig { tcLabel = "background", tcFontConfig = Nothing, tcTextColor = Nothing })
-        , item (Text TextConfig { tcLabel = "foreground", tcFontConfig = Nothing, tcTextColor = Nothing })
-        ])
-
-  , testCase "button inside Stack fires its callback" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Stack
-        [ item (Text TextConfig { tcLabel = "bg", tcFontConfig = Nothing, tcTextColor = Nothing })
-        , item (Button ButtonConfig
-            { bcLabel = "overlay", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
-        ]
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-
-  , testCase "Stack with nested Column renders and dispatches correctly" $ do
-      ref <- newIORef False
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (const True))
-      renderWidget rs $ Stack
-        [ item (Text TextConfig { tcLabel = "bg", tcFontConfig = Nothing, tcTextColor = Nothing })
-        , item (column
-          [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-          , Button ButtonConfig
-              { bcLabel = "action", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
-          ])
-        ]
-      dispatchEvent rs (actionId clickHandle)
-      fired <- readIORef ref
-      fired @?= True
-
-  , testCase "re-render inside Stack preserves callbacks" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Stack [item (Button ButtonConfig
-        { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })]
-      renderWidget rs $ Stack [item (Button ButtonConfig
-        { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })]
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-  ]
-
-textInputTests :: TestTree
-textInputTests = testGroup "TextInput"
-  [ testCase "text callback fires with correct value" $ do
-      ref <- newIORef ("" :: String)
-      (changeHandle, rs) <- withActions $
-        createOnChange (\t -> modifyIORef' ref (const (show t)))
-      let widget = TextInput TextInputConfig
-            { tiInputType = InputText, tiHint = "hint", tiValue = ""
-            , tiOnChange = changeHandle
-            , tiFontConfig = Nothing
-            , tiTextColor  = Nothing, tiAutoFocus = False }
-      renderWidget rs widget
-      dispatchTextEvent rs (onChangeId changeHandle) "hello"
-      val <- readIORef ref
-      val @?= show ("hello" :: String)
-
-  , testCase "text callback receives updated value" $ do
-      ref <- newIORef ("" :: String)
-      (changeHandle, rs) <- withActions $
-        createOnChange (\t -> modifyIORef' ref (const (show t)))
-      let widget = TextInput TextInputConfig
-            { tiInputType = InputText, tiHint = "enter weight", tiValue = "80"
-            , tiOnChange = changeHandle
-            , tiFontConfig = Nothing
-            , tiTextColor  = Nothing, tiAutoFocus = False }
-      renderWidget rs widget
-      dispatchTextEvent rs (onChangeId changeHandle) "95.5"
-      val <- readIORef ref
-      val @?= show ("95.5" :: String)
-
-  , testCase "dispatchTextEvent with unknown ID does not crash" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs (Text TextConfig { tcLabel = "no inputs", tcFontConfig = Nothing, tcTextColor = Nothing })
-      -- Should not throw
-      dispatchTextEvent rs 42 "ignored"
-      dispatchTextEvent rs 999 "also ignored"
-
-  , testCase "text and click callbacks share ID space without collision" $ do
-      clickRef <- newIORef False
-      textRef  <- newIORef ("" :: String)
-      ((clickHandle, changeHandle), rs) <- withActions $ do
-        ch <- createAction (modifyIORef' clickRef (const True))
-        th <- createOnChange (\t -> modifyIORef' textRef (const (show t)))
-        pure (ch, th)
-      let widget = column
-            [ Button ButtonConfig
-                { bcLabel = "ok", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
-            , TextInput TextInputConfig
-                { tiInputType = InputText, tiHint = "hint", tiValue = ""
-                , tiOnChange = changeHandle
-                , tiFontConfig = Nothing
-                , tiTextColor  = Nothing, tiAutoFocus = False }
-            ]
-      renderWidget rs widget
-      dispatchEvent rs (actionId clickHandle)
-      dispatchTextEvent rs (onChangeId changeHandle) "typed"
-      click <- readIORef clickRef
-      text  <- readIORef textRef
-      click @?= True
-      text  @?= show ("typed" :: String)
-
-  , testCase "re-render preserves text callbacks" $ do
-      ref <- newIORef ("" :: String)
-      (changeHandle, rs) <- withActions $
-        createOnChange (\t -> modifyIORef' ref (const (show t)))
-      renderWidget rs $ TextInput TextInputConfig
-        { tiInputType = InputText, tiHint = "old", tiValue = ""
-        , tiOnChange = changeHandle
-        , tiFontConfig = Nothing
-        , tiTextColor  = Nothing, tiAutoFocus = False }
-      renderWidget rs $ TextInput TextInputConfig
-        { tiInputType = InputText, tiHint = "new", tiValue = ""
-        , tiOnChange = changeHandle
-        , tiFontConfig = Nothing
-        , tiTextColor  = Nothing, tiAutoFocus = False }
-      dispatchTextEvent rs (onChangeId changeHandle) "val"
-      val <- readIORef ref
-      val @?= show ("val" :: String)
-
-  , testCase "InputNumber callback fires correctly" $ do
-      ref <- newIORef ("" :: String)
-      (changeHandle, rs) <- withActions $
-        createOnChange (\t -> modifyIORef' ref (const (show t)))
-      let widget = TextInput TextInputConfig
-            { tiInputType = InputNumber, tiHint = "weight", tiValue = ""
-            , tiOnChange = changeHandle
-            , tiFontConfig = Nothing
-            , tiTextColor  = Nothing, tiAutoFocus = False }
-      renderWidget rs widget
-      dispatchTextEvent rs (onChangeId changeHandle) "72.5"
-      val <- readIORef ref
-      val @?= show ("72.5" :: String)
-
-  , testCase "InputText and InputNumber coexist with independent callbacks" $ do
-      textRef   <- newIORef ("" :: String)
-      numberRef <- newIORef ("" :: String)
-      ((textHandle, numberHandle), rs) <- withActions $ do
-        th <- createOnChange (\t -> modifyIORef' textRef (const (show t)))
-        nh <- createOnChange (\t -> modifyIORef' numberRef (const (show t)))
-        pure (th, nh)
-      let widget = column
-            [ TextInput TextInputConfig
-                { tiInputType = InputText, tiHint = "name", tiValue = ""
-                , tiOnChange = textHandle
-                , tiFontConfig = Nothing
-                , tiTextColor  = Nothing, tiAutoFocus = False }
-            , TextInput TextInputConfig
-                { tiInputType = InputNumber, tiHint = "weight", tiValue = ""
-                , tiOnChange = numberHandle
-                , tiFontConfig = Nothing
-                , tiTextColor  = Nothing, tiAutoFocus = False }
-            ]
-      renderWidget rs widget
-      dispatchTextEvent rs (onChangeId textHandle) "Alice"
-      dispatchTextEvent rs (onChangeId numberHandle) "60.0"
-      tVal <- readIORef textRef
-      nVal <- readIORef numberRef
-      tVal @?= show ("Alice" :: String)
-      nVal @?= show ("60.0" :: String)
-  ]
-
--- | Tests for the Image widget binding.
-imageTests :: TestTree
-imageTests = testGroup "Image"
-  [ testCase "Image with resource renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Image ImageConfig
-        { icSource = ImageResource (ResourceName "ic_launcher"), icScaleType = ScaleFit }
-
-  , testCase "Image with ByteString data renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      let bytes = BS.pack [0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x00, 0x00]
-      renderWidget rs $ Image ImageConfig
-        { icSource = ImageData bytes, icScaleType = ScaleFill }
-
-  , testCase "Image with file path renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Image ImageConfig
-        { icSource = ImageFile "/nonexistent/test.png", icScaleType = ScaleNone }
-
-  , testCase "Image inside Column renders" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ column
-        [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-        , Image ImageConfig
-            { icSource = ImageResource (ResourceName "logo"), icScaleType = ScaleFit }
-        ]
-
-  , testCase "Styled Image renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled defaultStyle
-        (Image ImageConfig
-          { icSource = ImageResource (ResourceName "icon"), icScaleType = ScaleNone })
-
-  , testCase "ScaleFit renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Image ImageConfig
-        { icSource = ImageResource (ResourceName "fit_test"), icScaleType = ScaleFit }
-
-  , testCase "ScaleFill renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Image ImageConfig
-        { icSource = ImageResource (ResourceName "fill_test"), icScaleType = ScaleFill }
-
-  , testCase "ScaleNone renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Image ImageConfig
-        { icSource = ImageResource (ResourceName "none_test"), icScaleType = ScaleNone }
-  ]
-
--- | Tests for the WebView widget.
-webViewTests :: TestTree
-webViewTests = testGroup "WebView"
-  [ testCase "WebView renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ WebView WebViewConfig
-        { wvUrl = "https://example.com", wvOnPageLoad = Nothing }
-
-  , testCase "WebView with callback registers handler and fires" $ do
-      ref <- newIORef (0 :: Int)
-      (pageLoadHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ WebView WebViewConfig
-        { wvUrl = "https://example.com"
-        , wvOnPageLoad = Just pageLoadHandle
-        }
-      dispatchEvent rs (actionId pageLoadHandle)
-      count <- readIORef ref
-      count @?= 1
-
-  , testCase "WebView without callback does not register handler" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ WebView WebViewConfig
-        { wvUrl = "https://example.com", wvOnPageLoad = Nothing }
-      -- No callbacks registered, dispatching should log error but not crash
-      dispatchEvent rs 0
-
-  , testCase "WebView inside Column renders" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ column
-        [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-        , WebView WebViewConfig
-            { wvUrl = "https://example.com", wvOnPageLoad = Nothing }
-        ]
-
-  , testCase "Styled WebView renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled defaultStyle
-        (WebView WebViewConfig
-          { wvUrl = "https://example.com", wvOnPageLoad = Nothing })
-  ]
-
--- | Tests for the Styled widget wrapper.
-styledTests :: TestTree
-styledTests = testGroup "Styled"
-  [ testCase "Styled Text renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled (defaultStyle { wsPadding = Just 8.0 })
-        (Text TextConfig { tcLabel = "styled", tcFontConfig = Just (FontConfig 20.0), tcTextColor = Nothing })
-
-  , testCase "Styled Button fires callback" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Styled (defaultStyle)
-        (Button ButtonConfig
-          { bcLabel = "tap", bcAction = clickHandle
-          , bcFontConfig = Just (FontConfig 16.0), bcTextColor = Nothing })
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-
-  , testCase "Styled Column renders children and dispatches" $ do
-      ref <- newIORef False
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (const True))
-      renderWidget rs $ Styled defaultStyle
-        (column [ Text TextConfig { tcLabel = "info", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Button ButtonConfig
-                    { bcLabel = "go", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing }
-                ])
-      dispatchEvent rs (actionId clickHandle)
-      fired <- readIORef ref
-      fired @?= True
-
-  , testCase "nested Styled applies both styles" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $
-        Styled (defaultStyle { wsPadding = Just 12.0 })
-          (Styled (defaultStyle)
-            (Text TextConfig { tcLabel = "double styled", tcFontConfig = Just (FontConfig 18.0), tcTextColor = Nothing }))
-
-  , testCase "defaultStyle is a no-op" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled defaultStyle
-        (Text TextConfig { tcLabel = "plain", tcFontConfig = Nothing, tcTextColor = Nothing })
-
-  , testCase "re-render preserves callbacks through Styled" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Styled defaultStyle
-        (Button ButtonConfig
-          { bcLabel = "old", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
-      renderWidget rs $ Styled defaultStyle
-        (Button ButtonConfig
-          { bcLabel = "new", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-  ]
-
--- | Tests for TextAlignment support in Styled widgets.
-textAlignTests :: TestTree
-textAlignTests = testGroup "TextAlignment"
-  [ testCase "Styled with AlignCenter renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled (defaultStyle { wsTextAlign = Just AlignCenter })
-        (Text TextConfig { tcLabel = "centered", tcFontConfig = Nothing, tcTextColor = Nothing })
-
-  , testCase "Styled with AlignCenter on Button fires callback" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Styled (defaultStyle { wsTextAlign = Just AlignCenter })
-        (Button ButtonConfig
-          { bcLabel = "tap", bcAction = clickHandle, bcFontConfig = Nothing, bcTextColor = Nothing })
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-
-  , testCase "defaultStyle has no text alignment" $
-      wsTextAlign defaultStyle @?= Nothing
-
-  , testCase "Styled with AlignEnd renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled (defaultStyle { wsTextAlign = Just AlignEnd })
-        (Text TextConfig { tcLabel = "end aligned", tcFontConfig = Nothing, tcTextColor = Nothing })
-  ]
-
--- | Tests for color support in Styled widgets.
 colorTests :: TestTree
 colorTests = testGroup "Colors"
-  [ testCase "a Button label color renders and the callback fires" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Button ButtonConfig
-        { bcLabel = "red", bcAction = clickHandle
-        , bcFontConfig = Nothing, bcTextColor = Just (Color 255 0 0 255) }
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-
-  , testCase "coloredText renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ coloredText (Color 255 0 0 255) "red text"
-
-  , testCase "Styled with backgroundColor renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled (defaultStyle { wsBackgroundColor = Just (Color 0 255 0 255) })
-        (Text TextConfig { tcLabel = "green bg", tcFontConfig = Nothing, tcTextColor = Nothing })
-
-  , testCase "config text color and styled background together" $ do
-      ref <- newIORef (0 :: Int)
-      (clickHandle, rs) <- withActions $
-        createAction (modifyIORef' ref (+ 1))
-      renderWidget rs $ Styled (defaultStyle { wsBackgroundColor = Just (Color 0 255 0 255) })
-        (Button ButtonConfig
-          { bcLabel = "colored", bcAction = clickHandle
-          , bcFontConfig = Nothing, bcTextColor = Just (Color 255 0 0 255) })
-      dispatchEvent rs (actionId clickHandle)
-      count <- readIORef ref
-      count @?= 1
-
-  , testCase "defaultStyle has no colors" $ do
-      wsBackgroundColor defaultStyle @?= Nothing
-
-  , testCase "defaultStyle has no width" $
-      wsWidth defaultStyle @?= Nothing
-
-  , testCase "Styled with a fixed width renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ Styled (defaultStyle { wsWidth = Just 120.0 })
-        (Text TextConfig { tcLabel = "cell", tcFontConfig = Nothing, tcTextColor = Nothing })
-
-  , testCase "nested Styled with a colored text child renders" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $
-        Styled (defaultStyle { wsPadding = Just 4.0 })
-          (Styled (defaultStyle { wsBackgroundColor = Just (Color 0 0 255 255) })
-            (coloredText (Color 255 0 0 255) "nested colors"))
+  [ testCase "the system style is Material's baseline where the platform can't say" $ do
+      style <- systemStyle
+      style @?= baselineStyle False
+      scAccent (ssColors style) @?= Color 0x67 0x50 0xA4 0xFF
+      sfLabel (ssFonts style) @?= (fontOfSize 14) { fontWeight = FontBold }
 
   , testCase "colorFromText parses #RRGGBB" $
       colorFromText "#FF0000" @?= Just (Color 255 0 0 255)
@@ -723,65 +253,4 @@ colorTests = testGroup "Colors"
   , testCase "colorToHex roundtrips through colorFromText" $ do
       let color = Color 255 128 0 255
       colorFromText (colorToHex color) @?= Just color
-  ]
-
--- | Tests for the MapView widget.
-mapViewTests :: TestTree
-mapViewTests = testGroup "MapView"
-  [ testCase "MapView renders without error" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ MapView MapViewConfig
-        { mvLatitude = 52.3676, mvLongitude = 4.9041
-        , mvZoom = 12.0, mvShowUserLocation = False
-        , mvOnRegionChange = Nothing
-        }
-
-  , testCase "region change callback registered and fires via dispatchTextEvent" $ do
-      ref <- newIORef ("" :: String)
-      (changeHandle, rs) <- withActions $
-        createOnChange (\t -> modifyIORef' ref (const (show t)))
-      renderWidget rs $ MapView MapViewConfig
-        { mvLatitude = 52.3676, mvLongitude = 4.9041
-        , mvZoom = 12.0, mvShowUserLocation = False
-        , mvOnRegionChange = Just changeHandle
-        }
-      dispatchTextEvent rs (onChangeId changeHandle) "51.5074,-0.1278,10.0"
-      val <- readIORef ref
-      val @?= show ("51.5074,-0.1278,10.0" :: String)
-
-  , testCase "MapView without callback renders cleanly" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ MapView MapViewConfig
-        { mvLatitude = 0.0, mvLongitude = 0.0
-        , mvZoom = 1.0, mvShowUserLocation = True
-        , mvOnRegionChange = Nothing
-        }
-      -- Dispatching unknown ID should not crash
-      dispatchTextEvent rs 999 "ignored"
-
-  , testCase "MapView inside Column renders" $ do
-      ((), rs) <- withActions (pure ())
-      renderWidget rs $ column
-        [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-        , MapView MapViewConfig
-            { mvLatitude = 52.3676, mvLongitude = 4.9041
-            , mvZoom = 12.0, mvShowUserLocation = False
-            , mvOnRegionChange = Nothing
-            }
-        ]
-
-  , testCase "re-render preserves region change callback" $ do
-      ref <- newIORef ("" :: String)
-      (changeHandle, rs) <- withActions $
-        createOnChange (\t -> modifyIORef' ref (const (show t)))
-      let config = MapViewConfig
-            { mvLatitude = 52.3676, mvLongitude = 4.9041
-            , mvZoom = 12.0, mvShowUserLocation = False
-            , mvOnRegionChange = Just changeHandle
-            }
-      renderWidget rs $ MapView config
-      renderWidget rs $ MapView config { mvZoom = 14.0 }
-      dispatchTextEvent rs (onChangeId changeHandle) "52.3676,4.9041,14.0"
-      val <- readIORef ref
-      val @?= show ("52.3676,4.9041,14.0" :: String)
   ]

@@ -8,11 +8,9 @@
  * verify the callback path, and stop_monitoring is a no-op.
  */
 
+#include "Hatter.h"
 #include "NetworkStatusBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI export (dispatches network status change back to Haskell callback) */
-extern void haskellOnNetworkStatusChange(void *ctx, int connected, int transport);
 
 static void (*g_start_monitoring_impl)(void *) = NULL;
 static void (*g_stop_monitoring_impl)(void) = NULL;

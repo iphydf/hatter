@@ -1,4 +1,5 @@
 name: Hatter
+include: hatter.yml
 options:
   bundleIdPrefix: me.jappie
   deploymentTarget:
@@ -20,17 +21,21 @@ targets:
         NSCameraUsageDescription: "This app needs camera access."
         NSMicrophoneUsageDescription: "This app needs microphone access."
         NSContactsUsageDescription: "This app needs access to your contacts."
+        # Without this, iOS runs the app in a letterbox.
+        UILaunchScreen: {}
+        # The user can turn the phone.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations: {}
     settings:
+      groups: [hatter]
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.jappie.hatter
         CODE_SIGN_ENTITLEMENTS: Hatter/Hatter.entitlements
-        SWIFT_OBJC_BRIDGING_HEADER: Hatter/Hatter-Bridging-Header.h
-        LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_DIR)/lib"]
-        HEADER_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_DIR)/include"]
-        OTHER_LDFLAGS: ["$(inherited)", "-lHatter", "-lz", "-liconv", "-lc++", "-framework", "AVFoundation", "-framework", "AuthenticationServices", "-framework", "Contacts", "-framework", "CoreLocation", "-framework", "CoreBluetooth", "-framework", "WebKit", "-framework", "MapKit", "-framework", "QuartzCore"]
 
   HatterUITests:
     type: bundle.ui-testing

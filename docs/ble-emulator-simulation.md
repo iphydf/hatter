@@ -86,8 +86,8 @@ fresh stack.
 ## Running it locally
 
 ```
-nix-build nix/ci.nix -A emulator-all -o result-emulator-all
-./result-emulator-all/bin/test-all
+nix-build nix/ci.nix -A emulator-aarch64 -o result-emulator-aarch64
+./result-emulator-aarch64/bin/test-all
 ```
 
 To poke at the pieces by hand: boot the emulator with

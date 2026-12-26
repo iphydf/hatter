@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # watchOS animation test: install animation app, launch,
-# verify the animation bridge fires callbacks (uses desktop stub).
+# verify app boots. On watchOS, animations end at once.
 #
 # Required env vars (set by watchos-simulator-all.nix harness):
 #   SIM_UDID, BUNDLE_ID, ANIMATION_APP, WORK_DIR
