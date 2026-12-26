@@ -22,33 +22,44 @@ struct NodeView: View {
                 view.background(color)
             }
             .offset(x: node.translateX, y: node.translateY)
+            .ifLet(node.label) { view, label in
+                view.accessibilityLabel(label)
+            }
         return content
     }
 
     @ViewBuilder
     private var nodeContent: some View {
         switch node.nodeType {
-        case 0: // UI_NODE_TEXT
+        case UI_NODE_TEXT:
             Text(node.text)
-        case 1: // UI_NODE_BUTTON
+        case UI_NODE_BUTTON:
             Button(node.text) {
-                HaskellBridge.onUIEvent(node.callbackId)
+                HaskellBridge.onUIEvent(node.callback(UI_EVENT_CLICK))
             }
-        case 2: // UI_NODE_COLUMN
+            .disabled(!node.enabled)
+        case UI_NODE_COLUMN:
             VStack {
                 ForEach(node.children) { child in
                     NodeView(node: child)
                 }
             }
-        case 3: // UI_NODE_ROW
+        case UI_NODE_ROW:
             HStack {
                 ForEach(node.children) { child in
                     NodeView(node: child)
                 }
             }
-        case 4: // UI_NODE_TEXT_INPUT
+        case UI_NODE_TEXT_INPUT:
             TextInputNodeView(node: node)
-        case 5: // UI_NODE_SCROLL_VIEW
+        case UI_NODE_SWITCH:
+            // Shows the state set by the app. Redraw to undo the flip.
+            Toggle("", isOn: Binding(get: { node.checked }, set: { _ in
+                node.objectWillChange.send()
+                HaskellBridge.onUIEvent(node.callback(UI_EVENT_CLICK))
+            }))
+            .labelsHidden()
+        case UI_NODE_SCROLL_VIEW:
             ScrollView {
                 VStack {
                     ForEach(node.children) { child in
@@ -56,9 +67,9 @@ struct NodeView: View {
                     }
                 }
             }
-        case 6: // UI_NODE_IMAGE
+        case UI_NODE_IMAGE:
             ImageNodeView(node: node)
-        case 7: // UI_NODE_MAP_VIEW
+        case UI_NODE_MAP_VIEW:
             VStack {
                 Text("Map")
                     .font(.caption2)
@@ -69,16 +80,16 @@ struct NodeView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
-        case 8: // UI_NODE_WEBVIEW
+        case UI_NODE_WEBVIEW:
             Text("WebView not available")
                 .foregroundColor(.secondary)
-        case 9: // UI_NODE_STACK
+        case UI_NODE_STACK:
             ZStack(alignment: .topLeading) {
                 ForEach(node.children) { child in
                     NodeView(node: child)
                 }
             }
-        case 10: // UI_NODE_HORIZONTAL_SCROLL_VIEW
+        case UI_NODE_HORIZONTAL_SCROLL_VIEW:
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(node.children) { child in
@@ -98,8 +109,8 @@ struct TextInputNodeView: View {
     @State private var editingText: String = ""
 
     var body: some View {
-        TextField(node.hint, text: $editingText, onCommit: {
-            HaskellBridge.onUITextChange(node.callbackId, editingText)
+        TextField(node.fieldLabel.isEmpty ? node.hint : node.fieldLabel, text: $editingText, onCommit: {
+            HaskellBridge.onUITextChange(node.callback(UI_EVENT_TEXT_CHANGE), editingText)
         })
         .onAppear {
             editingText = node.text
@@ -129,9 +140,9 @@ struct ImageNodeView: View {
     @ViewBuilder
     private func imageWithScaleType(_ image: Image) -> some View {
         switch node.scaleType {
-        case 1:
+        case UI_SCALE_FILL:
             image.resizable().scaledToFill()
-        case 2:
+        case UI_SCALE_NONE:
             image
         default:
             image.resizable().scaledToFit()
@@ -152,7 +163,6 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            setup_watchos_ui_bridge(HaskellBridge.getContext())
             HaskellBridge.renderUI()
 
             // CI auto-test: simulate button tap 3s after the initial render.

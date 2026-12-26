@@ -15,7 +15,7 @@ import Data.Text qualified as Text
 import Foreign.Ptr (Ptr)
 import Hatter (startMobileApp, platformLog, loggingMobileContext, MobileApp(..), newActionState, runActionM, createAction, Action)
 import Hatter.AppContext (AppContext)
-import Hatter.Widget (ButtonConfig(..), LayoutSettings(..), Widget(..), column, item, text)
+import Hatter.Widget (LayoutSettings(..), Widget(..), column, item, text, button)
 
 data Screen = ScreenA | ScreenB
   deriving (Show, Eq)
@@ -54,30 +54,15 @@ switchDemoView screenState switchAction noopAction = do
   platformLog ("Current screen: " <> Text.pack (show screen))
   let inner = case screen of
         ScreenA -> Column (LayoutSettings
-          [ item (Button ButtonConfig
-              { bcLabel = "SCREENA_BTN"
-              , bcAction = noopAction
-              , bcFontConfig = Nothing
-              , bcTextColor = Nothing
-              })
+          [ item (button "SCREENA_BTN" noopAction)
           , item (text "SCREENA_TXT1")
           , item (text "SCREENA_TXT2")
           ] True)
         ScreenB -> Column (LayoutSettings
           [ item (text "SCREENB_TXT1")
-          , item (Button ButtonConfig
-              { bcLabel = "SCREENB_BTN"
-              , bcAction = noopAction
-              , bcFontConfig = Nothing
-              , bcTextColor = Nothing
-              })
+          , item (button "SCREENB_BTN" noopAction)
           ] True)
   pure $ column
-    [ Button ButtonConfig
-        { bcLabel = "Switch screen"
-        , bcAction = switchAction
-        , bcFontConfig = Nothing
-        , bcTextColor = Nothing
-        }
+    [ button "Switch screen" switchAction
     , inner
     ]

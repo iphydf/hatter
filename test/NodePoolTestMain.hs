@@ -1,9 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Mobile entry point for the node-pool stress-test app.
 --
--- Renders 300 nodes (1 Column + 299 Text children) to exceed the
--- default MAX_NODES=256 limit.  Used by integration tests to verify
--- that configurable / dynamic node pools work end-to-end.
+-- Renders 300 nodes (1 Column + 299 Text children). The integration tests
+-- check that a platform makes all of them.
 module Main where
 
 import Data.Text (pack)

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manifest of the notification demo. The app runs in the background and has no
+     Java code. The alias is for apps that had a MainActivity class before. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="me.jappie.hatter">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+
+    <application
+        android:label="@string/app_name"
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar"
+        android:hasCode="true">
+
+        <activity
+            android:name="me.jappie.hatter.HatterActivity"
+            android:exported="true"
+            android:launchMode="singleTask" />
+        <activity-alias
+            android:name=".MainActivity"
+            android:exported="true"
+            android:targetActivity="me.jappie.hatter.HatterActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <service
+            android:name="me.jappie.hatter.HatterService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging"
+            android:icon="@drawable/ic_demo"
+            android:label="Background">
+            <meta-data android:name="channel" android:value="background" />
+        </service>
+        <receiver
+            android:name="me.jappie.hatter.HatterService$Boot"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name="me.jappie.hatter.HatterNotifications$HungUp"
+            android:exported="false" />
+        <provider
+            android:name="me.jappie.hatter.HatterFileProvider"
+            android:authorities="me.jappie.hatter.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/hatter_files" />
+        </provider>
+
+    </application>
+
+</manifest>

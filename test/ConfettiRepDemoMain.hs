@@ -22,10 +22,10 @@ import Hatter.AppContext (AppContext(..))
 import Hatter.Widget
   ( Widget(..)
   , TextConfig(..)
-  , ButtonConfig(..)
   , WidgetStyle(..)
   , defaultStyle
   , column
+  , button
   )
 
 -- | A confetti particle with an easeOut animation from origin to target.
@@ -69,20 +69,10 @@ main = do
         pure $ if isShowing
           then column
             ( confettiParticles ++
-            [ Button ButtonConfig
-                { bcLabel = "Confetti Active"
-                , bcAction = triggerAction
-                , bcFontConfig = Nothing
-                , bcTextColor = Nothing
-                }
+            [ button "Confetti Active" triggerAction
             ])
           else column
-            [ Button ButtonConfig
-                { bcLabel = "Trigger Confetti"
-                , bcAction = triggerAction
-                , bcFontConfig = Nothing
-                , bcTextColor = Nothing
-                }
+            [ button "Trigger Confetti" triggerAction
             ]
       app = MobileApp
         { maContext     = loggingMobileContext

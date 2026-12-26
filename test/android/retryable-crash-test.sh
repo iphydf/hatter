@@ -57,6 +57,23 @@ FATAL: App crashed, aborting
 EOF
 expect 1 "load failure wins over SIGSEGV" "$tmp/mixed.log"
 
+# An uncaught Java exception: deterministic, must not retry. The test scripts
+# have to see it as a crash too.
+cat > "$tmp/java.log" <<'EOF'
+E AndroidRuntime: FATAL EXCEPTION: main
+E AndroidRuntime: Process: me.jappie.hatter, PID: 4711
+E AndroidRuntime: java.lang.IllegalStateException: The specified child already has a parent.
+EOF
+expect 1 "Java exception is not retryable" "$tmp/java.log"
+PACKAGE=me.jappie.hatter
+source "$here/helpers.sh"
+if grep -qE "$FATAL_PATTERNS" "$tmp/java.log"; then
+    echo "ok: Java exception is a crash"
+else
+    echo "FAIL: Java exception is a crash"
+    failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "retryable-crash classification test FAILED ($failures case(s))"
     exit 1

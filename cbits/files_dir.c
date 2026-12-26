@@ -6,7 +6,7 @@
  *
  * Android: jni_bridge.c calls setAppFilesDir() in JNI_OnLoad
  *          (before haskellRunMain) via ActivityThread.currentApplication().
- * iOS:     UIBridgeIOS.m calls setAppFilesDir() in setup_ios_platform_globals
+ * iOS:     UIBridgeIOS.mm calls setAppFilesDir() in setup_ios_platform_globals
  *          (before haskellRunMain) via NSSearchPathForDirectoriesInDomains.
  * Desktop: falls back to "." (current working directory).
  */

@@ -5,9 +5,10 @@
 # nixpkgs haskellPackages.  Returns actual derivations for use with
 # collect-deps.nix.
 #
-# When neither consumerCabalFile nor consumerCabal2Nix is given, returns [].
+# When neither consumerCabalFile nor consumerCabal2Nix is given, returns only
+# hatter and its dependencies.
 { pkgs
-, haskellPkgs ? pkgs.haskellPackages
+, haskellPkgs               # includes hatter-library.nix
 , consumerCabalFile ? null
 , consumerCabal2Nix ? null
 }:
@@ -34,8 +35,7 @@ let
   directDeps = depInfo.libraryHaskellDepends or [];
 
   # GHC boot/wired-in packages — already provided by the cross-GHC, so they
-  # must not be cross-compiled again.  Also excludes hatter itself
-  # (compiled separately in mkAndroidLib/mkIOSLib).
+  # must not be cross-compiled again.
   bootPackageNames = [
     "base" "ghc-prim" "ghc-bignum" "ghc-internal" "integer-gmp"
     "bytestring" "text" "array" "deepseq" "containers"
@@ -43,7 +43,6 @@ let
     "filepath" "directory" "process" "unix" "time" "binary"
     "parsec" "pretty" "ghc-boot-th" "ghc-boot" "ghc-heap"
     "hpc" "Cabal" "Cabal-syntax" "os-string"
-    "hatter"
   ];
 
   isBootPackage = name: builtins.elem name bootPackageNames;
@@ -82,6 +81,7 @@ let
     (d: d ? pname && !(isBootPackage d.pname))
     directDeps;
 
-  allDeps = collectDeps {} nonBootDirect;
+  # We add hatter here, because consumers don't always name it.
+  allDeps = collectDeps {} ([ haskellPkgs.hatter ] ++ nonBootDirect);
 
 in builtins.attrValues allDeps

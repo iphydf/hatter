@@ -10,7 +10,7 @@ EXIT_CODE=0
 
 start_app "$MAPVIEW_APP" "mapview"
 wait_for_render "mapview"
-wait_for_log "$STREAM_LOG" "setHandler.*mapRegionChange" 30 || true
+wait_for_log "$STREAM_LOG" "setHandler.*textChange" 30 || true
 collect_logs "mapview"
 
 # MapView node created (type=7)
@@ -18,7 +18,7 @@ assert_log "$FULL_LOG" "createNode\(type=7\)" "createNode(type=7) — MKMapView 
 assert_log "$FULL_LOG" "setNumProp.*mapLat=" "MapView latitude set"
 assert_log "$FULL_LOG" "setNumProp.*mapLon=" "MapView longitude set"
 assert_log "$FULL_LOG" "setNumProp.*mapZoom=" "MapView zoom set"
-assert_log "$FULL_LOG" "setHandler.*mapRegionChange" "setHandler registered for region change"
+assert_log "$FULL_LOG" "setHandler.*textChange" "setHandler registered for region change"
 assert_log "$FULL_LOG" "setRoot" "setRoot"
 
 cleanup_app

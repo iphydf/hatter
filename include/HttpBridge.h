@@ -18,11 +18,11 @@
  * Platform-agnostic HTTP bridge.
  *
  * Haskell calls http_request() through this wrapper.
- * When no platform callback is registered (desktop), a stub returns
+ * When no platform callback is registered (tests), a stub returns
  * a 200 OK with empty body synchronously.
  *
- * On Android/iOS the platform-specific setup function fills in a real
- * implementation via http_register_impl().
+ * On Android/iOS/Qt/terminal the platform-specific setup function fills in
+ * a real implementation via http_register_impl().
  */
 
 /* Start an HTTP request.

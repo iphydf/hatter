@@ -1,3 +1,4 @@
+#include "Absent.h"
 #include "Hatter.h"
 #include "UIBridge.h"
 #include "PermissionBridge.h"
@@ -13,12 +14,6 @@
 #include "PlatformSignInBridge.h"
 #include "RedrawBridge.h"
 
-/* watchOS redraw bridge setup — called from Swift during initialisation */
-void setup_watchos_redraw_bridge(void *haskellCtx);
-
-/* Dispatch a text change event to Haskell.
- * Not declared in Hatter.h but exported via foreign export ccall. */
-void haskellOnUITextChange(void *ctx, int32_t callbackId, const char *text);
-
-/* watchOS UI bridge setup — called from Swift before haskellRenderUI */
-void setup_watchos_ui_bridge(void *haskellCtx);
+/* Set up the watchOS bridges before haskellRunMain */
+void setup_watchos_ui_bridge(void);
+void setup_watchos_redraw_bridge(void);

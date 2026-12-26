@@ -95,7 +95,6 @@ let
     iosLib = nodepoolIos;
     iosSrc = ../ios;
     name = "hatter-nodepool-simulator-app";
-    dynamicNodePool = true;
   };
 
   bleIos = import ./ios.nix {
@@ -285,6 +284,19 @@ let
     name = "hatter-styled-type-change-simulator-app";
   };
 
+  galleryIos = import ./ios.nix {
+    inherit sources;
+    mainModule = ../test/GalleryDemoMain.hs;
+    simulator = true;
+    # Needed for the audio thread of a call.
+    threadedRts = true;
+  };
+  gallerySimApp = lib.mkSimulatorApp {
+    iosLib = galleryIos;
+    iosSrc = ../ios;
+    name = "hatter-gallery-simulator-app";
+  };
+
   horizontalScrollIos = import ./ios.nix {
     inherit sources;
     mainModule = ../test/HorizontalScrollDemoMain.hs;
@@ -352,6 +364,7 @@ TEXTINPUT_RERENDER_SHARE_DIR="${textinputRerenderSimApp}/share/ios"
 STACK_SHARE_DIR="${stackSimApp}/share/ios"
 STYLED_TYPE_CHANGE_SHARE_DIR="${styledTypeChangeSimApp}/share/ios"
 HORIZONTAL_SCROLL_SHARE_DIR="${horizontalScrollSimApp}/share/ios"
+GALLERY_SHARE_DIR="${gallerySimApp}/share/ios"
 REDRAW_SHARE_DIR="${redrawSimApp}/share/ios"
 TEST_SCRIPTS="${testScripts}"
 
@@ -381,6 +394,13 @@ PHASE18_OK=0
 PHASE19_OK=0
 PHASE20_OK=0
 PHASE21_OK=0
+PHASE22_OK=0
+
+# Reads a build's output. Prints its last lines, and errors that are further up.
+build_summary() {
+    tee "$WORK_DIR/build.log" | tail -20
+    grep -E 'error:|Undefined symbols|referenced from' "$WORK_DIR/build.log" | sort -u | head -40 || true
+}
 
 cleanup() {
     echo ""
@@ -425,7 +445,8 @@ for share_dir in \
     "$TEXTINPUT_RERENDER_SHARE_DIR" \
     "$STACK_SHARE_DIR" \
     "$STYLED_TYPE_CHANGE_SHARE_DIR" \
-    "$HORIZONTAL_SCROLL_SHARE_DIR"; do
+    "$HORIZONTAL_SCROLL_SHARE_DIR" \
+    "$GALLERY_SHARE_DIR"; do
     a_path="$share_dir/lib/libHatter.a"
     A_BYTES=$(stat -f %z "$a_path" 2>/dev/null || stat -c %s "$a_path" 2>/dev/null || echo 0)
     A_MB=$((A_BYTES / 1048576))
@@ -456,24 +477,10 @@ echo "============================================================"
 echo "=== Staging counter app ==="
 mkdir -p "$WORK_DIR/counter/lib" "$WORK_DIR/counter/include"
 cp "$COUNTER_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/counter/lib/"
-cp "$COUNTER_SHARE_DIR/include/Hatter.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/counter/include/"
-cp "$COUNTER_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/counter/include/"
+cp "$COUNTER_SHARE_DIR"/include/*.h "$WORK_DIR/counter/include/"
 cp -r "$COUNTER_SHARE_DIR/Hatter" "$WORK_DIR/counter/"
 cp -r "$COUNTER_SHARE_DIR/HatterUITests" "$WORK_DIR/counter/"
-cp "$COUNTER_SHARE_DIR/project.yml" "$WORK_DIR/counter/"
+cp "$COUNTER_SHARE_DIR"/*.yml "$WORK_DIR/counter/"
 chmod -R u+w "$WORK_DIR/counter"
 
 echo "=== Generating counter Xcode project ==="
@@ -491,7 +498,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 COUNTER_APP=$(find "$WORK_DIR/counter-build" -name "*.app" -type d | head -1)
 if [ -z "$COUNTER_APP" ]; then
@@ -504,23 +511,9 @@ echo "Counter app: $COUNTER_APP"
 echo "=== Staging scroll demo app ==="
 mkdir -p "$WORK_DIR/scroll/lib" "$WORK_DIR/scroll/include"
 cp "$SCROLL_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/scroll/lib/"
-cp "$SCROLL_SHARE_DIR/include/Hatter.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/scroll/include/"
-cp "$SCROLL_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/scroll/include/"
+cp "$SCROLL_SHARE_DIR"/include/*.h "$WORK_DIR/scroll/include/"
 cp -r "$SCROLL_SHARE_DIR/Hatter" "$WORK_DIR/scroll/"
-cp "$SCROLL_SHARE_DIR/project.yml" "$WORK_DIR/scroll/"
+cp "$SCROLL_SHARE_DIR"/*.yml "$WORK_DIR/scroll/"
 chmod -R u+w "$WORK_DIR/scroll"
 
 echo "=== Generating scroll Xcode project ==="
@@ -538,7 +531,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 SCROLL_APP=$(find "$WORK_DIR/scroll-build" -name "*.app" -type d | head -1)
 if [ -z "$SCROLL_APP" ]; then
@@ -551,23 +544,9 @@ echo "Scroll app: $SCROLL_APP"
 echo "=== Staging textinput demo app ==="
 mkdir -p "$WORK_DIR/textinput/lib" "$WORK_DIR/textinput/include"
 cp "$TEXTINPUT_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/textinput/lib/"
-cp "$TEXTINPUT_SHARE_DIR/include/Hatter.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/textinput/include/"
-cp "$TEXTINPUT_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/textinput/include/"
+cp "$TEXTINPUT_SHARE_DIR"/include/*.h "$WORK_DIR/textinput/include/"
 cp -r "$TEXTINPUT_SHARE_DIR/Hatter" "$WORK_DIR/textinput/"
-cp "$TEXTINPUT_SHARE_DIR/project.yml" "$WORK_DIR/textinput/"
+cp "$TEXTINPUT_SHARE_DIR"/*.yml "$WORK_DIR/textinput/"
 chmod -R u+w "$WORK_DIR/textinput"
 
 echo "=== Generating textinput Xcode project ==="
@@ -585,7 +564,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 TEXTINPUT_APP=$(find "$WORK_DIR/textinput-build" -name "*.app" -type d | head -1)
 if [ -z "$TEXTINPUT_APP" ]; then
@@ -598,23 +577,9 @@ echo "TextInput app: $TEXTINPUT_APP"
 echo "=== Staging permission demo app ==="
 mkdir -p "$WORK_DIR/permission/lib" "$WORK_DIR/permission/include"
 cp "$PERMISSION_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/permission/lib/"
-cp "$PERMISSION_SHARE_DIR/include/Hatter.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/permission/include/"
-cp "$PERMISSION_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/permission/include/"
+cp "$PERMISSION_SHARE_DIR"/include/*.h "$WORK_DIR/permission/include/"
 cp -r "$PERMISSION_SHARE_DIR/Hatter" "$WORK_DIR/permission/"
-cp "$PERMISSION_SHARE_DIR/project.yml" "$WORK_DIR/permission/"
+cp "$PERMISSION_SHARE_DIR"/*.yml "$WORK_DIR/permission/"
 chmod -R u+w "$WORK_DIR/permission"
 
 echo "=== Generating permission Xcode project ==="
@@ -632,7 +597,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 PERMISSION_APP=$(find "$WORK_DIR/permission-build" -name "*.app" -type d | head -1)
 if [ -z "$PERMISSION_APP" ]; then
@@ -645,23 +610,9 @@ echo "Permission app: $PERMISSION_APP"
 echo "=== Staging securestorage demo app ==="
 mkdir -p "$WORK_DIR/securestorage/lib" "$WORK_DIR/securestorage/include"
 cp "$SECURE_STORAGE_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/securestorage/lib/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/Hatter.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/securestorage/include/"
-cp "$SECURE_STORAGE_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/securestorage/include/"
+cp "$SECURE_STORAGE_SHARE_DIR"/include/*.h "$WORK_DIR/securestorage/include/"
 cp -r "$SECURE_STORAGE_SHARE_DIR/Hatter" "$WORK_DIR/securestorage/"
-cp "$SECURE_STORAGE_SHARE_DIR/project.yml" "$WORK_DIR/securestorage/"
+cp "$SECURE_STORAGE_SHARE_DIR"/*.yml "$WORK_DIR/securestorage/"
 chmod -R u+w "$WORK_DIR/securestorage"
 
 echo "=== Generating securestorage Xcode project ==="
@@ -679,7 +630,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=YES \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 SECURE_STORAGE_APP=$(find "$WORK_DIR/securestorage-build" -name "*.app" -type d | head -1)
 if [ -z "$SECURE_STORAGE_APP" ]; then
@@ -692,23 +643,9 @@ echo "SecureStorage app: $SECURE_STORAGE_APP"
 echo "=== Staging image test app ==="
 mkdir -p "$WORK_DIR/image/lib" "$WORK_DIR/image/include"
 cp "$IMAGE_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/image/lib/"
-cp "$IMAGE_SHARE_DIR/include/Hatter.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/image/include/"
-cp "$IMAGE_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/image/include/"
+cp "$IMAGE_SHARE_DIR"/include/*.h "$WORK_DIR/image/include/"
 cp -r "$IMAGE_SHARE_DIR/Hatter" "$WORK_DIR/image/"
-cp "$IMAGE_SHARE_DIR/project.yml" "$WORK_DIR/image/"
+cp "$IMAGE_SHARE_DIR"/*.yml "$WORK_DIR/image/"
 chmod -R u+w "$WORK_DIR/image"
 
 echo "=== Generating image Xcode project ==="
@@ -726,7 +663,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 IMAGE_APP=$(find "$WORK_DIR/image-build" -name "*.app" -type d | head -1)
 if [ -z "$IMAGE_APP" ]; then
@@ -739,23 +676,9 @@ echo "Image app: $IMAGE_APP"
 echo "=== Staging node-pool test app ==="
 mkdir -p "$WORK_DIR/nodepool/lib" "$WORK_DIR/nodepool/include"
 cp "$NODEPOOL_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/nodepool/lib/"
-cp "$NODEPOOL_SHARE_DIR/include/Hatter.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/nodepool/include/"
-cp "$NODEPOOL_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/nodepool/include/"
+cp "$NODEPOOL_SHARE_DIR"/include/*.h "$WORK_DIR/nodepool/include/"
 cp -r "$NODEPOOL_SHARE_DIR/Hatter" "$WORK_DIR/nodepool/"
-cp "$NODEPOOL_SHARE_DIR/project.yml" "$WORK_DIR/nodepool/"
+cp "$NODEPOOL_SHARE_DIR"/*.yml "$WORK_DIR/nodepool/"
 chmod -R u+w "$WORK_DIR/nodepool"
 
 echo "=== Generating node-pool Xcode project ==="
@@ -773,7 +696,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 NODEPOOL_APP=$(find "$WORK_DIR/nodepool-build" -name "*.app" -type d | head -1)
 if [ -z "$NODEPOOL_APP" ]; then
@@ -786,23 +709,9 @@ echo "NodePool app: $NODEPOOL_APP"
 echo "=== Staging BLE demo app ==="
 mkdir -p "$WORK_DIR/ble/lib" "$WORK_DIR/ble/include"
 cp "$BLE_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/ble/lib/"
-cp "$BLE_SHARE_DIR/include/Hatter.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/ble/include/"
-cp "$BLE_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/ble/include/"
+cp "$BLE_SHARE_DIR"/include/*.h "$WORK_DIR/ble/include/"
 cp -r "$BLE_SHARE_DIR/Hatter" "$WORK_DIR/ble/"
-cp "$BLE_SHARE_DIR/project.yml" "$WORK_DIR/ble/"
+cp "$BLE_SHARE_DIR"/*.yml "$WORK_DIR/ble/"
 chmod -R u+w "$WORK_DIR/ble"
 
 echo "=== Generating BLE Xcode project ==="
@@ -820,7 +729,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 BLE_APP=$(find "$WORK_DIR/ble-build" -name "*.app" -type d | head -1)
 if [ -z "$BLE_APP" ]; then
@@ -833,23 +742,9 @@ echo "BLE app: $BLE_APP"
 echo "=== Staging dialog demo app ==="
 mkdir -p "$WORK_DIR/dialog/lib" "$WORK_DIR/dialog/include"
 cp "$DIALOG_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/dialog/lib/"
-cp "$DIALOG_SHARE_DIR/include/Hatter.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/dialog/include/"
-cp "$DIALOG_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/dialog/include/"
+cp "$DIALOG_SHARE_DIR"/include/*.h "$WORK_DIR/dialog/include/"
 cp -r "$DIALOG_SHARE_DIR/Hatter" "$WORK_DIR/dialog/"
-cp "$DIALOG_SHARE_DIR/project.yml" "$WORK_DIR/dialog/"
+cp "$DIALOG_SHARE_DIR"/*.yml "$WORK_DIR/dialog/"
 chmod -R u+w "$WORK_DIR/dialog"
 
 echo "=== Generating dialog Xcode project ==="
@@ -867,7 +762,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 DIALOG_APP=$(find "$WORK_DIR/dialog-build" -name "*.app" -type d | head -1)
 if [ -z "$DIALOG_APP" ]; then
@@ -880,23 +775,9 @@ echo "Dialog app: $DIALOG_APP"
 echo "=== Staging location demo app ==="
 mkdir -p "$WORK_DIR/location/lib" "$WORK_DIR/location/include"
 cp "$LOCATION_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/location/lib/"
-cp "$LOCATION_SHARE_DIR/include/Hatter.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/location/include/"
-cp "$LOCATION_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/location/include/"
+cp "$LOCATION_SHARE_DIR"/include/*.h "$WORK_DIR/location/include/"
 cp -r "$LOCATION_SHARE_DIR/Hatter" "$WORK_DIR/location/"
-cp "$LOCATION_SHARE_DIR/project.yml" "$WORK_DIR/location/"
+cp "$LOCATION_SHARE_DIR"/*.yml "$WORK_DIR/location/"
 chmod -R u+w "$WORK_DIR/location"
 
 echo "=== Generating location Xcode project ==="
@@ -914,7 +795,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 LOCATION_APP=$(find "$WORK_DIR/location-build" -name "*.app" -type d | head -1)
 if [ -z "$LOCATION_APP" ]; then
@@ -927,23 +808,9 @@ echo "Location app: $LOCATION_APP"
 echo "=== Staging webview demo app ==="
 mkdir -p "$WORK_DIR/webview/lib" "$WORK_DIR/webview/include"
 cp "$WEBVIEW_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/webview/lib/"
-cp "$WEBVIEW_SHARE_DIR/include/Hatter.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/webview/include/"
-cp "$WEBVIEW_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/webview/include/"
+cp "$WEBVIEW_SHARE_DIR"/include/*.h "$WORK_DIR/webview/include/"
 cp -r "$WEBVIEW_SHARE_DIR/Hatter" "$WORK_DIR/webview/"
-cp "$WEBVIEW_SHARE_DIR/project.yml" "$WORK_DIR/webview/"
+cp "$WEBVIEW_SHARE_DIR"/*.yml "$WORK_DIR/webview/"
 chmod -R u+w "$WORK_DIR/webview"
 
 echo "=== Generating webview Xcode project ==="
@@ -961,7 +828,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 WEBVIEW_APP=$(find "$WORK_DIR/webview-build" -name "*.app" -type d | head -1)
 if [ -z "$WEBVIEW_APP" ]; then
@@ -974,23 +841,9 @@ echo "WebView app: $WEBVIEW_APP"
 echo "=== Staging authsession demo app ==="
 mkdir -p "$WORK_DIR/authsession/lib" "$WORK_DIR/authsession/include"
 cp "$AUTH_SESSION_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/authsession/lib/"
-cp "$AUTH_SESSION_SHARE_DIR/include/Hatter.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/authsession/include/"
-cp "$AUTH_SESSION_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/authsession/include/"
+cp "$AUTH_SESSION_SHARE_DIR"/include/*.h "$WORK_DIR/authsession/include/"
 cp -r "$AUTH_SESSION_SHARE_DIR/Hatter" "$WORK_DIR/authsession/"
-cp "$AUTH_SESSION_SHARE_DIR/project.yml" "$WORK_DIR/authsession/"
+cp "$AUTH_SESSION_SHARE_DIR"/*.yml "$WORK_DIR/authsession/"
 chmod -R u+w "$WORK_DIR/authsession"
 
 echo "=== Generating authsession Xcode project ==="
@@ -1008,7 +861,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 AUTH_SESSION_APP=$(find "$WORK_DIR/authsession-build" -name "*.app" -type d | head -1)
 if [ -z "$AUTH_SESSION_APP" ]; then
@@ -1021,23 +874,9 @@ echo "AuthSession app: $AUTH_SESSION_APP"
 echo "=== Staging platformsignin demo app ==="
 mkdir -p "$WORK_DIR/platformsignin/lib" "$WORK_DIR/platformsignin/include"
 cp "$PLATFORM_SIGN_IN_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/platformsignin/lib/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/Hatter.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/platformsignin/include/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/platformsignin/include/"
+cp "$PLATFORM_SIGN_IN_SHARE_DIR"/include/*.h "$WORK_DIR/platformsignin/include/"
 cp -r "$PLATFORM_SIGN_IN_SHARE_DIR/Hatter" "$WORK_DIR/platformsignin/"
-cp "$PLATFORM_SIGN_IN_SHARE_DIR/project.yml" "$WORK_DIR/platformsignin/"
+cp "$PLATFORM_SIGN_IN_SHARE_DIR"/*.yml "$WORK_DIR/platformsignin/"
 chmod -R u+w "$WORK_DIR/platformsignin"
 
 echo "=== Generating platformsignin Xcode project ==="
@@ -1055,7 +894,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 PLATFORM_SIGN_IN_APP=$(find "$WORK_DIR/platformsignin-build" -name "*.app" -type d | head -1)
 if [ -z "$PLATFORM_SIGN_IN_APP" ]; then
@@ -1068,23 +907,9 @@ echo "PlatformSignIn app: $PLATFORM_SIGN_IN_APP"
 echo "=== Staging camera demo app ==="
 mkdir -p "$WORK_DIR/camera/lib" "$WORK_DIR/camera/include"
 cp "$CAMERA_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/camera/lib/"
-cp "$CAMERA_SHARE_DIR/include/Hatter.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/camera/include/"
-cp "$CAMERA_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/camera/include/"
+cp "$CAMERA_SHARE_DIR"/include/*.h "$WORK_DIR/camera/include/"
 cp -r "$CAMERA_SHARE_DIR/Hatter" "$WORK_DIR/camera/"
-cp "$CAMERA_SHARE_DIR/project.yml" "$WORK_DIR/camera/"
+cp "$CAMERA_SHARE_DIR"/*.yml "$WORK_DIR/camera/"
 chmod -R u+w "$WORK_DIR/camera"
 
 echo "=== Generating camera Xcode project ==="
@@ -1102,7 +927,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 CAMERA_APP=$(find "$WORK_DIR/camera-build" -name "*.app" -type d | head -1)
 if [ -z "$CAMERA_APP" ]; then
@@ -1115,23 +940,9 @@ echo "Camera app: $CAMERA_APP"
 echo "=== Staging bottomsheet demo app ==="
 mkdir -p "$WORK_DIR/bottomsheet/lib" "$WORK_DIR/bottomsheet/include"
 cp "$BOTTOM_SHEET_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/bottomsheet/lib/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/Hatter.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/bottomsheet/include/"
-cp "$BOTTOM_SHEET_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/bottomsheet/include/"
+cp "$BOTTOM_SHEET_SHARE_DIR"/include/*.h "$WORK_DIR/bottomsheet/include/"
 cp -r "$BOTTOM_SHEET_SHARE_DIR/Hatter" "$WORK_DIR/bottomsheet/"
-cp "$BOTTOM_SHEET_SHARE_DIR/project.yml" "$WORK_DIR/bottomsheet/"
+cp "$BOTTOM_SHEET_SHARE_DIR"/*.yml "$WORK_DIR/bottomsheet/"
 chmod -R u+w "$WORK_DIR/bottomsheet"
 
 echo "=== Generating bottomsheet Xcode project ==="
@@ -1149,7 +960,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 BOTTOM_SHEET_APP=$(find "$WORK_DIR/bottomsheet-build" -name "*.app" -type d | head -1)
 if [ -z "$BOTTOM_SHEET_APP" ]; then
@@ -1162,23 +973,9 @@ echo "BottomSheet app: $BOTTOM_SHEET_APP"
 echo "=== Staging http demo app ==="
 mkdir -p "$WORK_DIR/http/lib" "$WORK_DIR/http/include"
 cp "$HTTP_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/http/lib/"
-cp "$HTTP_SHARE_DIR/include/Hatter.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/http/include/"
-cp "$HTTP_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/http/include/"
+cp "$HTTP_SHARE_DIR"/include/*.h "$WORK_DIR/http/include/"
 cp -r "$HTTP_SHARE_DIR/Hatter" "$WORK_DIR/http/"
-cp "$HTTP_SHARE_DIR/project.yml" "$WORK_DIR/http/"
+cp "$HTTP_SHARE_DIR"/*.yml "$WORK_DIR/http/"
 chmod -R u+w "$WORK_DIR/http"
 
 echo "=== Generating http Xcode project ==="
@@ -1196,7 +993,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 HTTP_APP=$(find "$WORK_DIR/http-build" -name "*.app" -type d | head -1)
 if [ -z "$HTTP_APP" ]; then
@@ -1209,23 +1006,9 @@ echo "HTTP app: $HTTP_APP"
 echo "=== Staging network status demo app ==="
 mkdir -p "$WORK_DIR/networkstatus/lib" "$WORK_DIR/networkstatus/include"
 cp "$NETWORK_STATUS_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/networkstatus/lib/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/Hatter.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/networkstatus/include/"
-cp "$NETWORK_STATUS_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/networkstatus/include/"
+cp "$NETWORK_STATUS_SHARE_DIR"/include/*.h "$WORK_DIR/networkstatus/include/"
 cp -r "$NETWORK_STATUS_SHARE_DIR/Hatter" "$WORK_DIR/networkstatus/"
-cp "$NETWORK_STATUS_SHARE_DIR/project.yml" "$WORK_DIR/networkstatus/"
+cp "$NETWORK_STATUS_SHARE_DIR"/*.yml "$WORK_DIR/networkstatus/"
 chmod -R u+w "$WORK_DIR/networkstatus"
 
 echo "=== Generating network status Xcode project ==="
@@ -1243,7 +1026,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 NETWORK_STATUS_APP=$(find "$WORK_DIR/networkstatus-build" -name "*.app" -type d | head -1)
 if [ -z "$NETWORK_STATUS_APP" ]; then
@@ -1256,23 +1039,9 @@ echo "Network status app: $NETWORK_STATUS_APP"
 echo "=== Staging mapview demo app ==="
 mkdir -p "$WORK_DIR/mapview/lib" "$WORK_DIR/mapview/include"
 cp "$MAPVIEW_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/mapview/lib/"
-cp "$MAPVIEW_SHARE_DIR/include/Hatter.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/mapview/include/"
-cp "$MAPVIEW_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/mapview/include/"
+cp "$MAPVIEW_SHARE_DIR"/include/*.h "$WORK_DIR/mapview/include/"
 cp -r "$MAPVIEW_SHARE_DIR/Hatter" "$WORK_DIR/mapview/"
-cp "$MAPVIEW_SHARE_DIR/project.yml" "$WORK_DIR/mapview/"
+cp "$MAPVIEW_SHARE_DIR"/*.yml "$WORK_DIR/mapview/"
 chmod -R u+w "$WORK_DIR/mapview"
 
 echo "=== Generating mapview Xcode project ==="
@@ -1290,7 +1059,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 MAPVIEW_APP=$(find "$WORK_DIR/mapview-build" -name "*.app" -type d | head -1)
 if [ -z "$MAPVIEW_APP" ]; then
@@ -1303,23 +1072,9 @@ echo "MapView app: $MAPVIEW_APP"
 echo "=== Staging animation demo app ==="
 mkdir -p "$WORK_DIR/animation/lib" "$WORK_DIR/animation/include"
 cp "$ANIMATION_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/animation/lib/"
-cp "$ANIMATION_SHARE_DIR/include/Hatter.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/animation/include/"
-cp "$ANIMATION_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/animation/include/"
+cp "$ANIMATION_SHARE_DIR"/include/*.h "$WORK_DIR/animation/include/"
 cp -r "$ANIMATION_SHARE_DIR/Hatter" "$WORK_DIR/animation/"
-cp "$ANIMATION_SHARE_DIR/project.yml" "$WORK_DIR/animation/"
+cp "$ANIMATION_SHARE_DIR"/*.yml "$WORK_DIR/animation/"
 chmod -R u+w "$WORK_DIR/animation"
 
 echo "=== Generating animation Xcode project ==="
@@ -1337,7 +1092,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 ANIMATION_APP=$(find "$WORK_DIR/animation-build" -name "*.app" -type d | head -1)
 if [ -z "$ANIMATION_APP" ]; then
@@ -1350,23 +1105,9 @@ echo "Animation app: $ANIMATION_APP"
 echo "=== Staging filesdir demo app ==="
 mkdir -p "$WORK_DIR/filesdir/lib" "$WORK_DIR/filesdir/include"
 cp "$FILES_DIR_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/filesdir/lib/"
-cp "$FILES_DIR_SHARE_DIR/include/Hatter.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/filesdir/include/"
-cp "$FILES_DIR_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/filesdir/include/"
+cp "$FILES_DIR_SHARE_DIR"/include/*.h "$WORK_DIR/filesdir/include/"
 cp -r "$FILES_DIR_SHARE_DIR/Hatter" "$WORK_DIR/filesdir/"
-cp "$FILES_DIR_SHARE_DIR/project.yml" "$WORK_DIR/filesdir/"
+cp "$FILES_DIR_SHARE_DIR"/*.yml "$WORK_DIR/filesdir/"
 chmod -R u+w "$WORK_DIR/filesdir"
 
 echo "=== Generating filesdir Xcode project ==="
@@ -1384,7 +1125,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 FILES_DIR_APP=$(find "$WORK_DIR/filesdir-build" -name "*.app" -type d | head -1)
 if [ -z "$FILES_DIR_APP" ]; then
@@ -1397,23 +1138,9 @@ echo "FilesDir app: $FILES_DIR_APP"
 echo "=== Staging deviceinfo demo app ==="
 mkdir -p "$WORK_DIR/deviceinfo/lib" "$WORK_DIR/deviceinfo/include"
 cp "$DEVICE_INFO_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/deviceinfo/lib/"
-cp "$DEVICE_INFO_SHARE_DIR/include/Hatter.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/deviceinfo/include/"
-cp "$DEVICE_INFO_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/deviceinfo/include/"
+cp "$DEVICE_INFO_SHARE_DIR"/include/*.h "$WORK_DIR/deviceinfo/include/"
 cp -r "$DEVICE_INFO_SHARE_DIR/Hatter" "$WORK_DIR/deviceinfo/"
-cp "$DEVICE_INFO_SHARE_DIR/project.yml" "$WORK_DIR/deviceinfo/"
+cp "$DEVICE_INFO_SHARE_DIR"/*.yml "$WORK_DIR/deviceinfo/"
 chmod -R u+w "$WORK_DIR/deviceinfo"
 
 echo "=== Generating deviceinfo Xcode project ==="
@@ -1431,7 +1158,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 DEVICE_INFO_APP=$(find "$WORK_DIR/deviceinfo-build" -name "*.app" -type d | head -1)
 if [ -z "$DEVICE_INFO_APP" ]; then
@@ -1444,23 +1171,9 @@ echo "DeviceInfo app: $DEVICE_INFO_APP"
 echo "=== Staging textinput-rerender demo app ==="
 mkdir -p "$WORK_DIR/textinput-rerender/lib" "$WORK_DIR/textinput-rerender/include"
 cp "$TEXTINPUT_RERENDER_SHARE_DIR/lib/libHatter.a" "$WORK_DIR/textinput-rerender/lib/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/Hatter.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/UIBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/PermissionBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/SecureStorageBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/BleBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/DialogBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/LocationBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/AuthSessionBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/PlatformSignInBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/CameraBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/BottomSheetBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/HttpBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/NetworkStatusBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/AnimationBridge.h" "$WORK_DIR/textinput-rerender/include/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/include/RedrawBridge.h" "$WORK_DIR/textinput-rerender/include/"
+cp "$TEXTINPUT_RERENDER_SHARE_DIR"/include/*.h "$WORK_DIR/textinput-rerender/include/"
 cp -r "$TEXTINPUT_RERENDER_SHARE_DIR/Hatter" "$WORK_DIR/textinput-rerender/"
-cp "$TEXTINPUT_RERENDER_SHARE_DIR/project.yml" "$WORK_DIR/textinput-rerender/"
+cp "$TEXTINPUT_RERENDER_SHARE_DIR"/*.yml "$WORK_DIR/textinput-rerender/"
 chmod -R u+w "$WORK_DIR/textinput-rerender"
 
 echo "=== Generating textinput-rerender Xcode project ==="
@@ -1478,7 +1191,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 TEXTINPUT_RERENDER_APP=$(find "$WORK_DIR/textinput-rerender-build" -name "*.app" -type d | head -1)
 if [ -z "$TEXTINPUT_RERENDER_APP" ]; then
@@ -1502,7 +1215,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 STACK_APP=$(find "$WORK_DIR/stack-build" -name "*.app" -type d | head -1)
 if [ -z "$STACK_APP" ]; then
@@ -1526,7 +1239,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 STYLED_TYPE_CHANGE_APP=$(find "$WORK_DIR/styled-type-change-build" -name "*.app" -type d | head -1)
 if [ -z "$STYLED_TYPE_CHANGE_APP" ]; then
@@ -1534,6 +1247,30 @@ if [ -z "$STYLED_TYPE_CHANGE_APP" ]; then
     exit 1
 fi
 echo "Styled Type Change app: $STYLED_TYPE_CHANGE_APP"
+
+echo "=== Building Gallery app ==="
+cp -r "$GALLERY_SHARE_DIR" "$WORK_DIR/gallery-proj"
+chmod -R u+w "$WORK_DIR/gallery-proj"
+cd "$WORK_DIR/gallery-proj"
+${xcodegen}/bin/xcodegen generate
+xcodebuild build \
+    -project Hatter.xcodeproj \
+    -scheme "$SCHEME" \
+    -sdk iphonesimulator \
+    -configuration Release \
+    -derivedDataPath "$WORK_DIR/gallery-build" \
+    CODE_SIGN_IDENTITY=- \
+    CODE_SIGNING_ALLOWED=NO \
+    ARCHS=arm64 \
+    ONLY_ACTIVE_ARCH=NO \
+    | build_summary
+
+GALLERY_APP=$(find "$WORK_DIR/gallery-build" -name "*.app" -type d | head -1)
+if [ -z "$GALLERY_APP" ]; then
+    echo "ERROR: Could not find gallery .app bundle"
+    exit 1
+fi
+echo "Gallery app: $GALLERY_APP"
 
 echo "=== Building Horizontal Scroll app ==="
 cp -r "$HORIZONTAL_SCROLL_SHARE_DIR" "$WORK_DIR/horizontal-scroll-proj"
@@ -1550,7 +1287,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 HORIZONTAL_SCROLL_APP=$(find "$WORK_DIR/horizontal-scroll-build" -name "*.app" -type d | head -1)
 if [ -z "$HORIZONTAL_SCROLL_APP" ]; then
@@ -1574,7 +1311,7 @@ xcodebuild build \
     CODE_SIGNING_ALLOWED=NO \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
-    | tail -20
+    | build_summary
 
 REDRAW_APP=$(find "$WORK_DIR/redraw-build" -name "*.app" -type d | head -1)
 if [ -z "$REDRAW_APP" ]; then
@@ -1644,7 +1381,7 @@ sleep 2
 # ===========================================================================
 # PHASE 1 + PHASE 2 — Run test scripts
 # ===========================================================================
-export SIM_UDID BUNDLE_ID COUNTER_APP SCROLL_APP TEXTINPUT_APP PERMISSION_APP SECURE_STORAGE_APP IMAGE_APP NODEPOOL_APP BLE_APP DIALOG_APP LOCATION_APP WEBVIEW_APP AUTH_SESSION_APP PLATFORM_SIGN_IN_APP CAMERA_APP BOTTOM_SHEET_APP HTTP_APP NETWORK_STATUS_APP MAPVIEW_APP ANIMATION_APP FILES_DIR_APP DEVICE_INFO_APP TEXTINPUT_RERENDER_APP STACK_APP STYLED_TYPE_CHANGE_APP HORIZONTAL_SCROLL_APP REDRAW_APP WORK_DIR
+export SIM_UDID BUNDLE_ID COUNTER_APP SCROLL_APP TEXTINPUT_APP PERMISSION_APP SECURE_STORAGE_APP IMAGE_APP NODEPOOL_APP BLE_APP DIALOG_APP LOCATION_APP WEBVIEW_APP AUTH_SESSION_APP PLATFORM_SIGN_IN_APP CAMERA_APP BOTTOM_SHEET_APP HTTP_APP NETWORK_STATUS_APP MAPVIEW_APP ANIMATION_APP FILES_DIR_APP DEVICE_INFO_APP TEXTINPUT_RERENDER_APP STACK_APP STYLED_TYPE_CHANGE_APP HORIZONTAL_SCROLL_APP REDRAW_APP GALLERY_APP WORK_DIR
 
 PHASE1_EXIT=0
 PHASE2_EXIT=0
@@ -1667,6 +1404,7 @@ PHASE18_EXIT=0
 PHASE19_EXIT=0
 PHASE20_EXIT=0
 PHASE21_EXIT=0
+PHASE22_EXIT=0
 
 # run_with_retry LABEL COMMAND [ARGS...]
 # Runs the command up to 10 times. Succeeds on first pass, fails only if all 10 fail.
@@ -1674,7 +1412,8 @@ PHASE21_EXIT=0
 # to load), so we stop immediately and report the error.
 run_with_retry() {
     local label="$1"; shift
-    local max_attempts=10
+    # A UI test that fails takes minutes, so we don't repeat it that often.
+    local max_attempts=''${MAX_ATTEMPTS:-10}
     local attempt=1
     local output_file="$WORK_DIR/retry_''${label}.log"
     while [ $attempt -le $max_attempts ]; do
@@ -1754,13 +1493,15 @@ echo "--- stack ---"
 run_with_retry "stack" bash "$TEST_SCRIPTS/ios/stack.sh" || PHASE16_EXIT=1
 echo "--- styled-type-change ---"
 run_with_retry "styled-type-change" bash "$TEST_SCRIPTS/ios/styled-type-change.sh" || PHASE17_EXIT=1
+echo "--- gallery ---"
+MAX_ATTEMPTS=3 run_with_retry "gallery" bash "$TEST_SCRIPTS/ios/gallery.sh" || PHASE22_EXIT=1
 echo "--- horizontal-scroll ---"
 run_with_retry "horizontal-scroll" bash "$TEST_SCRIPTS/ios/horizontal-scroll.sh" || PHASE18_EXIT=1
 echo "--- redraw ---"
 run_with_retry "redraw" bash "$TEST_SCRIPTS/ios/redraw.sh" || PHASE19_EXIT=1
 
 echo "--- xcuitest-counter ---"
-run_with_retry "xcuitest-counter" xcodebuild test \
+MAX_ATTEMPTS=3 run_with_retry "xcuitest-counter" xcodebuild test \
     -project "$WORK_DIR/counter/Hatter.xcodeproj" \
     -scheme "HatterUITests" \
     -destination "platform=iOS Simulator,id=$SIM_UDID" \
@@ -1978,6 +1719,16 @@ else
     echo "PHASE 21 FAILED"
 fi
 
+if [ $PHASE22_EXIT -eq 0 ]; then
+    PHASE22_OK=1
+    echo ""
+    echo "PHASE 22 PASSED"
+else
+    PHASE22_OK=0
+    echo ""
+    echo "PHASE 22 FAILED"
+fi
+
 # ===========================================================================
 # Final report
 # ===========================================================================
@@ -2017,9 +1768,9 @@ else
 fi
 
 if [ $PHASE5_OK -eq 1 ]; then
-    echo "PASS  Phase 5 — Node pool stress test (300 nodes, dynamic pool)"
+    echo "PASS  Phase 5 — Node pool stress test (300 nodes)"
 else
-    echo "FAIL  Phase 5 — Node pool stress test (300 nodes, dynamic pool)"
+    echo "FAIL  Phase 5 — Node pool stress test (300 nodes)"
     FINAL_EXIT=1
 fi
 
@@ -2132,6 +1883,13 @@ if [ $PHASE21_OK -eq 1 ]; then
     echo "PASS  Phase 21 — DeviceInfo demo app"
 else
     echo "FAIL  Phase 21 — DeviceInfo demo app"
+    FINAL_EXIT=1
+fi
+
+if [ $PHASE22_OK -eq 1 ]; then
+    echo "PASS  Phase 22 — Gallery demo app"
+else
+    echo "FAIL  Phase 22 — Gallery demo app"
     FINAL_EXIT=1
 fi
 

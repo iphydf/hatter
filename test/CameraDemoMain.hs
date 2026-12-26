@@ -13,6 +13,7 @@ import Data.Text (pack)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -22,12 +23,13 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
-import Hatter.Camera (CameraResult(..), CameraStatus(..), CameraState(..), Picture(..), capturePhoto)
+import Hatter.Camera (CameraResult(..), CameraStatus(..), CameraState, Picture(..), capturePhoto)
 import Hatter.Widget
   ( ButtonConfig(..)
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -58,17 +60,12 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef cameraStateRef (Just (acCameraState appCtx))
+  writeIORef cameraStateRef (Just (userCameraState (acUserState appCtx)))
   pure ctxPtr
 
 -- | Builds a Column with a label and a "Capture Photo" button.
 cameraDemoView :: Action -> IO Widget
 cameraDemoView onCapturePhoto = pure $ column
   [ Text TextConfig { tcLabel = "Camera Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Capture Photo"
-      , bcAction     = onCapturePhoto
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Capture Photo" onCapturePhoto
   ]

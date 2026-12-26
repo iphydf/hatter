@@ -20,8 +20,8 @@ module Hatter.Camera
   , CameraStatus(..)
   , Picture(..)
   , CameraResult(..)
-  , CameraState(..)
-  , newCameraState
+  , CameraEvent(..)
+  , CameraState
   , cameraSourceToInt
   , cameraStatusFromInt
   , startCameraSession
@@ -36,13 +36,10 @@ module Hatter.Camera
 where
 
 import Data.ByteString (ByteString)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
 import Data.Int (Int32)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
 import Foreign.C.Types (CInt(..))
-import Foreign.Ptr (Ptr, nullPtr)
-import System.IO (hPutStrLn, stderr)
+import Foreign.Ptr (Ptr)
+import Hatter.Requests (Requests, answer, answering, context, request)
 import Unwitch.Convert.CInt qualified as CInt
 import Unwitch.Convert.Int32 qualified as Int32
 
@@ -79,38 +76,15 @@ data CameraResult = CameraResult
     -- results and error results.
   } deriving (Show, Eq)
 
--- | Mutable state for the camera callback registry.
-data CameraState = CameraState
-  { csCallbacks      :: IORef (IntMap (CameraResult -> IO ()))
-    -- ^ Map from requestId -> capture result callback.
-  , csFrameCallbacks :: IORef (IntMap (Picture -> IO ()))
-    -- ^ Map from requestId -> per-frame callback (video recording).
-  , csAudioCallbacks :: IORef (IntMap (ByteString -> IO ()))
-    -- ^ Map from requestId -> per-audio-chunk callback (video recording).
-  , csNextId         :: IORef Int32
-    -- ^ Next available request ID.
-  , csContextPtr     :: IORef (Ptr ())
-    -- ^ Opaque context pointer passed to the C bridge.
-    -- Set by 'AppContext.newAppContext' after the 'StablePtr' is created.
-  }
+-- | A part of a capture. A video sends frames and sound until the result comes.
+data CameraEvent
+  = CameraFrame Picture
+  | CameraAudio ByteString
+  | CameraDone CameraResult
+  deriving (Show, Eq)
 
--- | Create a fresh 'CameraState' with no pending callbacks.
--- The context pointer is initially null and must be set via
--- 'csContextPtr' before calling any camera operation.
-newCameraState :: IO CameraState
-newCameraState = do
-  callbacks      <- newIORef IntMap.empty
-  frameCallbacks <- newIORef IntMap.empty
-  audioCallbacks <- newIORef IntMap.empty
-  nextId         <- newIORef 0
-  contextPtr     <- newIORef nullPtr
-  pure CameraState
-    { csCallbacks      = callbacks
-    , csFrameCallbacks = frameCallbacks
-    , csAudioCallbacks = audioCallbacks
-    , csNextId         = nextId
-    , csContextPtr     = contextPtr
-    }
+-- | What waits for the platform's camera.
+type CameraState = Requests CameraEvent
 
 -- | Convert a 'CameraSource' to its C integer code.
 cameraSourceToInt :: CameraSource -> Int32
@@ -131,7 +105,7 @@ cameraStatusFromInt _ = Nothing
 -- The session provides a live preview that the CameraView widget can display.
 startCameraSession :: CameraState -> CameraSource -> IO ()
 startCameraSession cameraState source = do
-  ctx <- readIORef (csContextPtr cameraState)
+  ctx <- context cameraState
   c_cameraStartSession ctx (Int32.toCInt (cameraSourceToInt source))
 
 -- | Stop the active camera session.
@@ -144,12 +118,10 @@ stopCameraSession _cameraState =
 -- The callback fires when the platform responds (or synchronously on
 -- desktop via the stub).
 capturePhoto :: CameraState -> (CameraResult -> IO ()) -> IO ()
-capturePhoto cameraState callback = do
-  requestId <- readIORef (csNextId cameraState)
-  modifyIORef' (csCallbacks cameraState) (IntMap.insert (Int32.toInt requestId) callback)
-  writeIORef (csNextId cameraState) (requestId + 1)
-  ctx <- readIORef (csContextPtr cameraState)
-  c_cameraCapturePhoto ctx (Int32.toCInt requestId)
+capturePhoto cameraState callback = request cameraState hear c_cameraCapturePhoto
+  where
+    hear (CameraDone result) = callback result
+    hear _                   = pure ()
 
 -- | Start recording video.  Registers three callbacks:
 --
@@ -163,15 +135,12 @@ startVideoCapture :: CameraState
                   -> (ByteString -> IO ())     -- ^ Called per audio chunk.
                   -> (CameraResult -> IO ())   -- ^ Called when recording stops.
                   -> IO ()
-startVideoCapture cameraState frameCallback audioCallback completionCallback = do
-  requestId <- readIORef (csNextId cameraState)
-  let reqKey = Int32.toInt requestId
-  modifyIORef' (csCallbacks cameraState) (IntMap.insert reqKey completionCallback)
-  modifyIORef' (csFrameCallbacks cameraState) (IntMap.insert reqKey frameCallback)
-  modifyIORef' (csAudioCallbacks cameraState) (IntMap.insert reqKey audioCallback)
-  writeIORef (csNextId cameraState) (requestId + 1)
-  ctx <- readIORef (csContextPtr cameraState)
-  c_cameraStartVideo ctx (Int32.toCInt requestId)
+startVideoCapture cameraState frameCallback audioCallback completionCallback =
+  request cameraState hear c_cameraStartVideo
+  where
+    hear (CameraFrame frame) = frameCallback frame
+    hear (CameraAudio chunk) = audioCallback chunk
+    hear (CameraDone result) = completionCallback result
 
 -- | Stop recording video. The callback registered by 'startVideoCapture'
 -- will be fired with a completion result.
@@ -183,68 +152,41 @@ stopVideoCapture _cameraState =
 -- | Dispatch a camera result from the platform back to the registered
 -- Haskell callback.  Removes the result callback (and any associated
 -- frame\/audio callbacks) after firing.
--- Unknown request IDs or status codes are silently logged to stderr.
+-- Unknown request IDs or status codes are logged.
 dispatchCameraResult :: CameraState -> CInt -> CInt
                      -> Maybe ByteString -> CInt -> CInt
                      -> IO ()
 dispatchCameraResult cameraState requestId statusCode
                      maybeImageData imageWidth imageHeight =
-  case cameraStatusFromInt statusCode of
-    Nothing -> hPutStrLn stderr $
-      "dispatchCameraResult: unknown status code " ++ show statusCode
-    Just status -> do
-      let reqKey = CInt.toInt requestId
-          maybePicture = case status of
-            CameraSuccess -> case maybeImageData of
-              Just imageBytes -> Just Picture
-                { pictureWidth  = CInt.toInt imageWidth
-                , pictureHeight = CInt.toInt imageHeight
-                , pictureData   = imageBytes
-                }
-              Nothing -> Nothing
-            _ -> Nothing
-          result = CameraResult
-            { crStatus   = status
-            , crPicture  = maybePicture
-            }
-      callbacks <- readIORef (csCallbacks cameraState)
-      case IntMap.lookup reqKey callbacks of
-        Just callback -> do
-          modifyIORef' (csCallbacks cameraState) (IntMap.delete reqKey)
-          modifyIORef' (csFrameCallbacks cameraState) (IntMap.delete reqKey)
-          modifyIORef' (csAudioCallbacks cameraState) (IntMap.delete reqKey)
-          callback result
-        Nothing -> hPutStrLn stderr $
-          "dispatchCameraResult: unknown request ID " ++ show requestId
+  answer "dispatchCameraResult" cameraState requestId statusCode (done <$> cameraStatusFromInt statusCode)
+  where
+    done status = CameraDone CameraResult
+      { crStatus  = status
+      , crPicture = case (status, maybeImageData) of
+          (CameraSuccess, Just imageBytes) -> Just (picture imageBytes imageWidth imageHeight)
+          _                                -> Nothing
+      }
+
+picture :: ByteString -> CInt -> CInt -> Picture
+picture bytes width height = Picture
+  { pictureWidth  = CInt.toInt width
+  , pictureHeight = CInt.toInt height
+  , pictureData   = bytes
+  }
 
 -- | Dispatch a video frame from the platform to the registered frame
 -- callback.  Does not remove the callback — it stays active until
 -- recording stops.
 dispatchVideoFrame :: CameraState -> CInt -> ByteString -> CInt -> CInt -> IO ()
-dispatchVideoFrame cameraState requestId frameBytes frameWidth frameHeight = do
-  let reqKey = CInt.toInt requestId
-      picture = Picture
-        { pictureWidth  = CInt.toInt frameWidth
-        , pictureHeight = CInt.toInt frameHeight
-        , pictureData   = frameBytes
-        }
-  frameCallbacks <- readIORef (csFrameCallbacks cameraState)
-  case IntMap.lookup reqKey frameCallbacks of
-    Just callback -> callback picture
-    Nothing -> hPutStrLn stderr $
-      "dispatchVideoFrame: unknown request ID " ++ show requestId
+dispatchVideoFrame cameraState requestId frameBytes frameWidth frameHeight =
+  answering "dispatchVideoFrame" cameraState requestId (CameraFrame (picture frameBytes frameWidth frameHeight))
 
 -- | Dispatch an audio chunk from the platform to the registered audio
 -- callback.  Does not remove the callback — it stays active until
 -- recording stops.
 dispatchAudioChunk :: CameraState -> CInt -> ByteString -> IO ()
-dispatchAudioChunk cameraState requestId audioBytes = do
-  let reqKey = CInt.toInt requestId
-  audioCallbacks <- readIORef (csAudioCallbacks cameraState)
-  case IntMap.lookup reqKey audioCallbacks of
-    Just callback -> callback audioBytes
-    Nothing -> hPutStrLn stderr $
-      "dispatchAudioChunk: unknown request ID " ++ show requestId
+dispatchAudioChunk cameraState requestId audioBytes =
+  answering "dispatchAudioChunk" cameraState requestId (CameraAudio audioBytes)
 
 -- | FFI import: start a camera session via the C bridge.
 foreign import ccall "camera_start_session"

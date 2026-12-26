@@ -6,7 +6,7 @@
  *
  * Android: jni_bridge.c calls setSystemLocale() in JNI_OnLoad after
  *          querying Locale.getDefault().toLanguageTag() via JNI.
- * iOS:     UIBridgeIOS.m calls setSystemLocale() in setup_ios_ui_bridge
+ * iOS:     UIBridgeIOS.mm calls setSystemLocale() in setup_ios_ui_bridge
  *          after querying NSLocale.currentLocale.
  * Desktop: falls back to LANG environment variable, then "en".
  */

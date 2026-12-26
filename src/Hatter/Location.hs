@@ -20,7 +20,8 @@ where
 
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Foreign.C.Types (CDouble(..))
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Ptr (Ptr)
+import Hatter.Requests (Context)
 
 -- | A single location fix delivered by the platform.
 data LocationData = LocationData
@@ -36,22 +37,14 @@ data LocationData = LocationData
 data LocationState = LocationState
   { lsUpdateCallback :: IORef (Maybe (LocationData -> IO ()))
     -- ^ Active location update callback, or 'Nothing' if not listening.
-  , lsContextPtr     :: IORef (Ptr ())
-    -- ^ Opaque context pointer passed to the C bridge.
-    -- Set by 'AppContext.newAppContext' after the 'StablePtr' is created.
+  , lsContext        :: Context
   }
 
 -- | Create a fresh 'LocationState' with no active listener.
--- The context pointer is initially null and must be set via
--- 'lsContextPtr' before calling 'startLocationUpdates'.
-newLocationState :: IO LocationState
-newLocationState = do
+newLocationState :: Context -> IO LocationState
+newLocationState app = do
   updateCallback <- newIORef Nothing
-  contextPtr     <- newIORef nullPtr
-  pure LocationState
-    { lsUpdateCallback = updateCallback
-    , lsContextPtr     = contextPtr
-    }
+  pure LocationState { lsUpdateCallback = updateCallback, lsContext = app }
 
 -- | Start receiving location updates. Stops any existing listener first,
 -- then registers the callback and calls the C bridge. The callback will
@@ -63,11 +56,12 @@ startLocationUpdates locationState callback = do
   -- Register the new callback
   writeIORef (lsUpdateCallback locationState) (Just callback)
   -- Start updates via C bridge
-  ctx <- readIORef (lsContextPtr locationState)
+  ctx <- readIORef (lsContext locationState)
   c_locationStartUpdates ctx
 
 -- | Stop receiving location updates. Clears the callback so that any
--- late-arriving fixes are silently dropped.
+-- late-arriving fixes are silently dropped. On Android, any thread may
+-- call this and 'startLocationUpdates'.
 stopLocationUpdates :: LocationState -> IO ()
 stopLocationUpdates locationState = do
   writeIORef (lsUpdateCallback locationState) Nothing

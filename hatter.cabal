@@ -17,10 +17,11 @@ description:
   provided by android and IOS.
 
   This project cross-compiles a Haskell library to Android (APK) and iOS (static library / IPA),
-  with a thin platform-native UI layer (Kotlin for Android, Swift for iOS).
+  with a thin platform-native UI layer (Java for Android, Objective-C, C++ and Swift for iOS).
   There is support for android wear and wearOS as well,
   because I personally want to build apps for those. 
   IOS and Android support was just a side effect.
+  Apps also run in browsers, in terminals, and on Linux, macOS and Windows desktops.
 
   The library fully controls the UI.
   This is different from say Simplex chat where they call into the library to do Haskell from dirty java/swift code.
@@ -39,6 +40,8 @@ extra-source-files:
     Readme.md
     LICENSE
     cbits/*.c
+    cbits/*.h
+    desktop/host/layout.json
     include/*.h
 extra-doc-files:
     Changelog.md
@@ -93,9 +96,12 @@ library
       Hatter.Action
       Hatter.Animation
       Hatter.AppContext
+      Hatter.Entry
       Hatter.Types
       Hatter.Lifecycle
       Hatter.Widget
+      Hatter.Node
+      Hatter.Style
       Hatter.UIBridge
       Hatter.Render
       Hatter.Locale
@@ -112,8 +118,18 @@ library
       Hatter.BottomSheet
       Hatter.Http
       Hatter.NetworkStatus
+      Hatter.Notification
+      Hatter.Push
+      Hatter.Picture
+      Hatter.CallAudio
+      Hatter.CallVideo
       Hatter.FilesDir
+      Hatter.DatabaseKey
       Hatter.DeviceInfo
+      Hatter.Requests
+      Hatter.Marshal
+      Hatter.SystemStyle
+      Hatter.LayoutCases
   hs-source-dirs:
       src
   build-depends:
@@ -125,6 +141,7 @@ library
       unwitch >= 3.0.0 && < 4,
       uuid-types >= 1.0.4 && < 2
   c-sources:
+      cbits/absent.c
       cbits/android_stubs.c
       cbits/platform_log.c
       cbits/ui_bridge.c
@@ -142,92 +159,91 @@ library
       cbits/network_status_bridge.c
       cbits/animation_bridge.c
       cbits/redraw_bridge.c
+      cbits/notification_bridge.c
+      cbits/push_bridge.c
+      cbits/call_audio_bridge.c
+      cbits/call_video_bridge.c
+      cbits/picture_bridge.c
       cbits/files_dir.c
+      cbits/database_key.c
       cbits/device_info.c
   include-dirs:
       include
+  -- For platforms in packages of their own.
+  install-includes:
+      Absent.h
+      AnimationBridge.h
+      BottomSheetBridge.h
+      CallAudioBridge.h
+      CallVideoBridge.h
+      DialogBridge.h
+      Hatter.h
+      HttpBridge.h
+      NotificationBridge.h
+      PermissionBridge.h
+      PictureBridge.h
+      RedrawBridge.h
+      UIBridge.h
 
-executable scrollview-switch-demo
+-- We compile some of the demo apps on the host too.
+common demo
   import: common-options
-  main-is: ScrollViewSwitchDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text
-
-executable styled-type-change-demo
-  import: common-options
-  main-is: StyledTypeChangeDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text
-
-executable stack-demo
-  import: common-options
-  main-is: StackDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text
-
-executable horizontal-scroll-demo
-  import: common-options
-  main-is: HorizontalScrollDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text
-
-executable redraw-demo
-  import: common-options
-  main-is: RedrawDemoMain.hs
   ghc-options: -Wno-unused-packages -threaded
   hs-source-dirs:
       test
   build-depends:
       hatter,
       text,
+      time,
       unwitch >= 3.0.0 && < 4
 
+executable scrollview-switch-demo
+  import: demo
+  main-is: ScrollViewSwitchDemoMain.hs
+
+executable styled-type-change-demo
+  import: demo
+  main-is: StyledTypeChangeDemoMain.hs
+
+executable stack-demo
+  import: demo
+  main-is: StackDemoMain.hs
+
+executable layout-demo
+  import: demo
+  main-is: LayoutDemoMain.hs
+
+executable horizontal-scroll-demo
+  import: demo
+  main-is: HorizontalScrollDemoMain.hs
+
+executable redraw-demo
+  import: demo
+  main-is: RedrawDemoMain.hs
+
 executable confetti-repro-demo
-  import: common-options
+  import: demo
   main-is: ConfettiRepDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text
 
 executable device-info-demo
-  import: common-options
+  import: demo
   main-is: DeviceInfoDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text
 
 executable keyframe-demo
-  import: common-options
+  import: demo
   main-is: KeyframeDemoMain.hs
-  ghc-options: -Wno-unused-packages -threaded
-  hs-source-dirs:
-      test
-  build-depends:
-      hatter,
-      text,
-      time
+
+executable system-style-demo
+  import: demo
+  main-is: SystemStyleDemoMain.hs
+
+executable gallery-demo
+  import: demo
+  main-is: GalleryDemoMain.hs
+
+executable notification-demo
+  import: demo
+  main-is: NotificationDemoMain.hs
 
 test-suite unit
   import: common-options
@@ -243,7 +259,34 @@ test-suite unit
       Test.AnimationTests
       Test.FilesDirTests
       Test.DeviceInfoTests
+      Test.EncodingTests
+      Test.NumberTests
+  c-sources: test/cbits/stdio.c
   ghc-options: -Wno-unused-packages -threaded -rtsopts "-with-rtsopts=-N -M7G -T -Iw10"
+  hs-source-dirs:
+      test
+  build-depends:
+      tasty,
+      tasty-hunit,
+      hatter,
+      containers,
+      text,
+      bytestring,
+      directory,
+      filepath,
+      unwitch >= 3.0.0 && < 4,
+      uuid-types >= 1.0.4 && < 2
+
+-- This can't be in `unit`, because it replaces the stubs.
+test-suite render
+  import: common-options
+  type: exitcode-stdio-1.0
+  main-is: TestRender.hs
+  other-modules:
+      Test.Helpers
+      Test.Views
+  c-sources: test/cbits/stdio.c
+  ghc-options: -Wno-unused-packages -threaded
   hs-source-dirs:
       test
   build-depends:
@@ -255,6 +298,5 @@ test-suite unit
       text,
       bytestring,
       directory,
-      filepath,
-      unwitch >= 3.0.0 && < 4,
-      uuid-types >= 1.0.4 && < 2
+      transformers,
+      unwitch >= 3.0.0 && < 4

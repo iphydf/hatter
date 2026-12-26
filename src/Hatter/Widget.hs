@@ -1,4 +1,5 @@
 {-# LANGUAGE ImportQualifiedPost #-}
+{-# LANGUAGE RankNTypes #-}
 -- | Declarative UI widget ADT.
 --
 -- Pure data describing the UI tree. Rendering is handled by
@@ -16,10 +17,23 @@ module Hatter.Widget
   , LayoutSettings(..)
   , WidgetKey(..)
   , LayoutItem(..)
-  , WidgetStyle(..)
+  , WidgetStyle(wsPadding, wsPaddingY, wsTextAlign, wsBackgroundColor, wsTranslateX, wsTranslateY, wsWidth, wsTouchPassthrough, wsHeight, wsWeight, wsAlignSelf, wsMargin, wsMaxWidth, wsMaxLines, wsCorners, wsBorderColor)
+  , SelfAlignment(..)
+  , LazyConfig(..)
+  , Jump(..)
   , defaultStyle
   , ButtonConfig(..)
-  , FontConfig(..)
+  , Emphasis(..)
+  , SwitchConfig(..)
+  , BadgeConfig(..)
+  , FontConfig(fontSize, fontWeight, fontFamily, fontSlant)
+  , FontWeight(..)
+  , FontFamily(..)
+  , FontSlant(..)
+  , Corners(..)
+  , rounded
+  , sameRadius
+  , fontOfSize
   , ImageConfig(..)
   , ImageSource(..)
   , InputType(..)
@@ -46,15 +60,18 @@ module Hatter.Widget
   , easeInOutAnimation
   , andThen
   , lerpStyle
-  , normalizeAnimated
-  , wrapLayoutItemAnimated
+  , zipStyles
   , interpolateColor
+  , interpolateCorners
   , lerpWord8
   -- ** key resolution
   , resolveKeyAtIndex
   -- ** smart constructors
   , button
+  , switch
+  , badge
   , column
+  , lazyColumn
   , item
   , keyedItem
   , row
@@ -66,23 +83,42 @@ module Hatter.Widget
   )
 where
 
-import Data.ByteString (ByteString)
-import Data.Char (digitToInt, isHexDigit, intToDigit)
-import Data.Fixed (Fixed, E6)
-import Data.Text (Text)
-import Data.Text qualified as Text
-import Data.Time.Clock (NominalDiffTime)
-import Data.Word (Word8)
-import Hatter.Action (Action, OnChange)
-import Unwitch.Convert.Int qualified as Int
-import Unwitch.Convert.Word8 qualified as Word8
+import           Data.ByteString       (ByteString)
+import           Data.Char             (digitToInt, intToDigit, isHexDigit)
+import           Data.Fixed            (E6, Fixed)
+import           Data.Maybe            (fromMaybe)
+import           Data.Text             (Text)
+import qualified Data.Text             as Text
+import           Data.Time.Clock       (NominalDiffTime)
+import           Data.Word             (Word8)
+import           Hatter.Action         (Action, OnChange, OnScroll)
+import qualified Unwitch.Convert.Int   as Int
+import qualified Unwitch.Convert.Word8 as Word8
 
 -- | Font configuration for text-bearing widgets.
 -- Only 'Text', 'Button', and 'TextInput' can carry a 'FontConfig'.
-newtype FontConfig = FontConfig
-  { fontSize :: Double
+-- Start from 'fontOfSize' and set the fields that differ, so fonts
+-- gaining a field later don't break the code.
+data FontConfig = FontConfig
+  { fontSize   :: Double
     -- ^ Font size in platform-native units (sp on Android, pt on iOS).
+  , fontWeight :: FontWeight
+  , fontFamily :: FontFamily
+  , fontSlant  :: FontSlant
   } deriving (Show, Eq)
+
+data FontWeight = FontRegular | FontMedium | FontBold
+  deriving (Show, Eq)
+
+data FontFamily = FontProportional | FontMonospace
+  deriving (Show, Eq)
+
+data FontSlant = FontUpright | FontItalic
+  deriving (Show, Eq)
+
+-- | The platform's regular font, of a size.
+fontOfSize :: Double -> FontConfig
+fontOfSize size = FontConfig size FontRegular FontProportional FontUpright
 
 -- | Configuration for a read-only text label.
 data TextConfig = TextConfig
@@ -94,9 +130,7 @@ data TextConfig = TextConfig
     -- ^ Optional text color. Lives on the text-bearing configs (like
     -- 'tcFontConfig') rather than in 'WidgetStyle', so a text color
     -- can never be attached to a container node, where it would
-    -- silently change nothing (issue #242). Like the font override,
-    -- a previously set color stays on the native node until another
-    -- color replaces it.
+    -- silently change nothing (issue #242).
   } deriving (Show, Eq)
 
 -- | Configuration for a tappable button.
@@ -109,19 +143,61 @@ data ButtonConfig = ButtonConfig
     -- ^ Optional font override.
   , bcTextColor  :: Maybe Color
     -- ^ Optional label color, see 'tcTextColor'.
+  , bcEmphasis   :: Emphasis
+  , bcEnabled    :: Bool
+    -- ^ Whether the user can tap it. Platforms draw disabled buttons faded.
+  } deriving (Show, Eq)
+
+-- | How much a button stands out, in the platform's design. A background
+-- colour in 'WidgetStyle' still overrides it.
+data Emphasis
+  = Primary    -- ^ The main action on a screen.
+  | Secondary  -- ^ Most buttons.
+  | Plain      -- ^ Only its label, as for actions beside others.
+  | Destructive
+    -- ^ An action that deletes or ends something.
+  deriving (Show, Eq, Enum, Bounded)
+
+-- | Configuration for an on/off switch, the platform's own. It always
+-- shows 'swOn'. Flipping the switch fires 'swAction' but doesn't change
+-- 'swOn'. This lets apps ask for confirmation first.
+data SwitchConfig = SwitchConfig
+  { swOn     :: Bool
+  , swAction :: Action
+    -- ^ Fired when the user flips it.
+  } deriving (Show, Eq)
+
+-- | A count that needs the user's attention, such as unread messages. Each
+-- platform draws it as its own badge.
+data BadgeConfig = BadgeConfig
+  { bdCount :: Int
+  , bdQuiet :: Bool
+    -- ^ Whether to draw it quietly, for a muted chat for example.
   } deriving (Show, Eq)
 
 -- | The kind of on-screen keyboard to show for a 'TextInput'.
 data InputType
   = InputText    -- ^ Default text keyboard.
   | InputNumber  -- ^ Numeric keyboard with decimal support.
-  deriving (Show, Eq)
+  | InputMultiline
+    -- ^ Text keyboard for prose: the field grows with its lines, and
+    -- sentences start with a capital.
+  | InputPassword
+    -- ^ Text keyboard for a secret: what is typed is hidden, and the
+    -- keyboard neither learns nor suggests it.
+  | InputAddress
+    -- ^ Text keyboard for an address or an ID. The keyboard doesn't correct
+    -- it.
+  deriving (Show, Eq, Enum, Bounded)
 
 -- | Configuration for a text input field.
 -- Follows a controlled-component pattern: Haskell owns the state.
 data TextInputConfig = TextInputConfig
   { tiInputType  :: InputType
     -- ^ Which on-screen keyboard to present.
+  , tiLabel      :: Text
+    -- ^ Name of the field, or empty. We show it in the field while it's empty,
+    -- and in the border otherwise.
   , tiHint       :: Text
     -- ^ Placeholder text shown when the field is empty.
   , tiValue      :: Text
@@ -133,9 +209,10 @@ data TextInputConfig = TextInputConfig
   , tiTextColor  :: Maybe Color
     -- ^ Optional text color, see 'tcTextColor'.
   , tiAutoFocus  :: Bool
-    -- ^ Whether this input should receive focus when rendered.
+    -- ^ Whether this input should receive focus when rendered, or later when
+    -- this turns on.
     -- On Android, defers @requestFocus()@ via @View.post()@ to ensure the
-    -- view is attached to the hierarchy first. On iOS, calls
+    -- view is attached to the hierarchy first, and shows the keyboard. On iOS, calls
     -- @becomeFirstResponder@. No-op on watchOS.
   } deriving (Show, Eq)
 
@@ -144,7 +221,7 @@ data TextAlignment
   = AlignStart   -- ^ Left-aligned (LTR) or right-aligned (RTL).
   | AlignCenter  -- ^ Centered horizontally.
   | AlignEnd     -- ^ Right-aligned (LTR) or left-aligned (RTL).
-  deriving (Show, Eq)
+  deriving (Show, Eq, Enum, Bounded)
 
 -- | An RGBA color with 8-bit channels.
 data Color = Color
@@ -163,7 +240,7 @@ colorFromText raw = do
   if all isHexDigit hex
     then case hex of
       [r1, g1, b1] ->
-        let expand ch = let val = digitToInt ch in maybe 0 id (Int.toWord8 (val * 16 + val))
+        let expand ch = let val = digitToInt ch in fromMaybe 0 (Int.toWord8 (val * 16 + val))
         in Just (Color (expand r1) (expand g1) (expand b1) 255)
       [r1, r2, g1, g2, b1, b2] ->
         Just (Color (hexByte r1 r2) (hexByte g1 g2) (hexByte b1 b2) 255)
@@ -174,7 +251,7 @@ colorFromText raw = do
 
 -- | Convert two hex characters to a Word8.
 hexByte :: Char -> Char -> Word8
-hexByte high low = maybe 0 id (Int.toWord8 (digitToInt high * 16 + digitToInt low))
+hexByte high low = fromMaybe 0 (Int.toWord8 (digitToInt high * 16 + digitToInt low))
 
 -- | Convert a 'Color' to a hex string in @"#AARRGGBB"@ format for the C bridge.
 colorToHex :: Color -> Text
@@ -186,43 +263,128 @@ colorToHex (Color r g b a) = Text.pack ('#' : toHexByte a ++ toHexByte r ++ toHe
 -- | Visual style overrides for a widget node.
 -- Font size is not here — it belongs in the config records of
 -- text-bearing widgets ('TextConfig', 'ButtonConfig', 'TextInputConfig').
+-- Start from 'defaultStyle' and set the fields you want, so styles
+-- gaining a field later don't break the code.
 data WidgetStyle = WidgetStyle
-  { wsPadding         :: Maybe Double
+  { wsPadding          :: !(Maybe Double)
     -- ^ Uniform padding in platform-native units (px on Android, pt on iOS).
-  , wsTextAlign       :: Maybe TextAlignment
+  , wsPaddingY         :: !(Maybe Double)
+    -- ^ Padding at the top and bottom, where it differs from 'wsPadding',
+    -- which then pads the sides.
+  , wsTextAlign        :: !(Maybe TextAlignment)
     -- ^ Horizontal text alignment override.
-  , wsBackgroundColor :: Maybe Color
+  , wsBackgroundColor  :: !(Maybe Color)
     -- ^ Background color.
-  , wsTranslateX      :: Maybe Double
+  , wsTranslateX       :: !(Maybe Double)
     -- ^ Horizontal translation offset in platform-native units.
     -- Moves the widget without affecting sibling layout
     -- (Android: @translationX@, iOS: @CGAffineTransform@,
     -- watchOS: @.offset(x:y:)@).
-  , wsTranslateY      :: Maybe Double
+  , wsTranslateY       :: !(Maybe Double)
     -- ^ Vertical translation offset in platform-native units.
     -- Moves the widget without affecting sibling layout.
-  , wsWidth           :: Maybe Double
+  , wsWidth            :: !(Maybe Double)
     -- ^ Fixed width in platform-native units (px on Android, pt on
     -- iOS), like 'wsPadding'. Meaningful on any node, so sibling
     -- rows can align into table columns (#245).
-  , wsTouchPassthrough :: Maybe Bool
+  , wsTouchPassthrough :: !(Maybe Bool)
     -- ^ When 'True', the widget does not intercept touches, allowing
     -- sibling views underneath (in a 'Stack') to receive them.
     -- Android: @setClickable(false)@/@setFocusable(false)@.
     -- iOS: @userInteractionEnabled = NO@.
     -- watchOS: no-op (hit testing is automatic with ZStack).
+  , wsHeight           :: !(Maybe Double)
+    -- ^ Fixed height in platform-native units, like 'wsWidth'.
+  , wsWeight           :: !(Maybe Double)
+    -- ^ The widget's share of the space its 'Column' or 'Row' has left
+    -- along its axis, like Flutter's @Expanded(flex:)@. The size of the widget
+    -- itself doesn't matter. Two widgets with the same weight are equally long.
+  , wsAlignSelf        :: !(Maybe SelfAlignment)
+    -- ^ Where the widget sits across its 'Column' or 'Row', or where in
+    -- its 'Stack'.
+  , wsMargin           :: !(Maybe Double)
+    -- ^ Uniform space around the widget, in platform-native units.
+  , wsMaxWidth         :: !(Maybe Double)
+    -- ^ Maximum width of the widget in platform-native units. Text wraps at
+    -- this width.
+  , wsMaxLines         :: !(Maybe Int)
+    -- ^ Most lines a text-bearing widget shows. Text that doesn't fit
+    -- ends in an ellipsis, unless it is being edited.
+  , wsCorners          :: !(Maybe Corners)
+    -- ^ Rounds the widget's background, and also what's on it where all
+    -- four corners are the same ('rounded'). Half its size makes a circle.
+  , wsBorderColor      :: !(Maybe Color)
+    -- ^ Colour of a thin line around the background, in the shape of
+    -- 'wsCorners'. Terminals only draw it in a padding that takes a row. Watches
+    -- draw none.
+  } deriving (Show, Eq)
+
+-- | The radius of each corner, in platform-native units.
+data Corners = Corners
+  { cornerTopLeft     :: Double
+  , cornerTopRight    :: Double
+  , cornerBottomRight :: Double
+  , cornerBottomLeft  :: Double
+  } deriving (Show, Eq)
+
+-- | Every corner with the same radius.
+rounded :: Double -> Corners
+rounded radius = Corners radius radius radius radius
+
+-- | The radius of every corner, where they all have the same.
+sameRadius :: Corners -> Maybe Double
+sameRadius (Corners a b c d) = if all (== a) [b, c, d] then Just a else Nothing
+
+-- | Where a widget sits across its container's axis: horizontally in a
+-- 'Column', vertically in a 'Row'. In a 'Stack', 'SelfStart' is the top
+-- start corner, 'SelfEnd' the bottom end corner.
+data SelfAlignment
+  = SelfStart
+  | SelfCenter
+  | SelfEnd
+  | SelfStretch  -- ^ Fills the container across its axis, or all of a 'Stack'.
+  deriving (Show, Eq, Enum, Bounded)
+
+-- | Configuration for a list. 'lazyColumn' has the defaults.
+data LazyConfig = LazyConfig
+  { lcItems    :: [LayoutItem]
+  , lcAtEnd    :: Bool
+    -- ^ Start at the end and follow it when there are new items. Chats need this.
+    -- If the user scrolls away, the list stays there. We align a short list with
+    -- the end.
+  , lcOnScroll :: Maybe OnScroll
+    -- ^ We call this when the position of the list changes.
+  , lcJump     :: Jump
+    -- ^ The list scrolls there when this changes.
+  } deriving (Show, Eq)
+
+-- | Scroll target of a list. Increment the count to scroll again.
+data Jump = Jump
+  { jumpCount :: !Int
+  , jumpTo    :: !(Maybe Int)
+    -- ^ Key of the item to show, or 'Nothing' for the end of the list. The
+    -- terminal only goes to the end.
   } deriving (Show, Eq)
 
 -- | No style overrides — all fields are 'Nothing'.
 defaultStyle :: WidgetStyle
 defaultStyle = WidgetStyle
   { wsPadding          = Nothing
+  , wsPaddingY         = Nothing
   , wsTextAlign        = Nothing
   , wsBackgroundColor  = Nothing
   , wsTranslateX       = Nothing
   , wsTranslateY       = Nothing
   , wsWidth            = Nothing
   , wsTouchPassthrough = Nothing
+  , wsHeight           = Nothing
+  , wsWeight           = Nothing
+  , wsAlignSelf        = Nothing
+  , wsMargin           = Nothing
+  , wsMaxWidth         = Nothing
+  , wsMaxLines         = Nothing
+  , wsCorners          = Nothing
+  , wsBorderColor      = Nothing
   }
 
 -- | A normalised keyframe position in the range [0, 1].
@@ -324,26 +486,49 @@ sampledAnimation curve duration fromStyle toStyle = AnimatedConfig
 -- Numeric fields present in both styles are interpolated;
 -- fields present in only one are snapped at the halfway mark.
 lerpStyle :: Double -> WidgetStyle -> WidgetStyle -> WidgetStyle
-lerpStyle t from to = WidgetStyle
-  { wsPadding          = lerpMaybeDouble (wsPadding from) (wsPadding to)
-  , wsTextAlign        = snapMaybe (wsTextAlign from) (wsTextAlign to)
-  , wsBackgroundColor  = lerpMaybeColor (wsBackgroundColor from) (wsBackgroundColor to)
-  , wsTranslateX       = lerpMaybeDouble (wsTranslateX from) (wsTranslateX to)
-  , wsTranslateY       = lerpMaybeDouble (wsTranslateY from) (wsTranslateY to)
-  , wsWidth            = lerpMaybeDouble (wsWidth from) (wsWidth to)
-  , wsTouchPassthrough = snapMaybe (wsTouchPassthrough from) (wsTouchPassthrough to)
+lerpStyle t = zipStyles between
+  where
+    between :: Blend a => Maybe a -> Maybe a -> Maybe a
+    between (Just from) (Just to) = Just (blend t from to)
+    between from to               = if t < 0.5 then from else to
+
+-- | Combine two styles field by field.
+{-# INLINE zipStyles #-}
+zipStyles :: (forall a. Blend a => Maybe a -> Maybe a -> Maybe a) -> WidgetStyle -> WidgetStyle -> WidgetStyle
+zipStyles combine a b = WidgetStyle
+  { wsPadding          = both wsPadding
+  , wsPaddingY         = both wsPaddingY
+  , wsTextAlign        = both wsTextAlign
+  , wsBackgroundColor  = both wsBackgroundColor
+  , wsTranslateX       = both wsTranslateX
+  , wsTranslateY       = both wsTranslateY
+  , wsWidth            = both wsWidth
+  , wsTouchPassthrough = both wsTouchPassthrough
+  , wsHeight           = both wsHeight
+  , wsWeight           = both wsWeight
+  , wsAlignSelf        = both wsAlignSelf
+  , wsMargin           = both wsMargin
+  , wsMaxWidth         = both wsMaxWidth
+  , wsMaxLines         = both wsMaxLines
+  , wsCorners          = both wsCorners
+  , wsBorderColor      = both wsBorderColor
   }
   where
-    lerpMaybeDouble :: Maybe Double -> Maybe Double -> Maybe Double
-    lerpMaybeDouble (Just a) (Just b) = Just (a + (b - a) * t)
-    lerpMaybeDouble a        b        = snapMaybe a b
+    both :: Blend a => (WidgetStyle -> Maybe a) -> Maybe a
+    both field = combine (field a) (field b)
 
-    lerpMaybeColor :: Maybe Color -> Maybe Color -> Maybe Color
-    lerpMaybeColor (Just a) (Just b) = Just (interpolateColor a b t)
-    lerpMaybeColor a        b        = snapMaybe a b
+-- | A value in a style. By default, it changes halfway.
+class Blend a where
+  blend :: Double -> a -> a -> a
+  blend t from to = if t < 0.5 then from else to
 
-    snapMaybe :: Maybe a -> Maybe a -> Maybe a
-    snapMaybe a b = if t < 0.5 then a else b
+instance Blend Double where blend t from to = from + (to - from) * t
+instance Blend Color where blend t from to = interpolateColor from to t
+instance Blend Corners where blend t from to = interpolateCorners from to t
+instance Blend Bool
+instance Blend Int
+instance Blend SelfAlignment
+instance Blend TextAlignment
 
 -- | Chain two animations sequentially.  The resulting 'AnimatedConfig'
 -- plays @first@ then @second@, with the combined duration.
@@ -394,39 +579,18 @@ interpolateColor (Color r1 g1 b1 a1) (Color r2 g2 b2 a2) progress = Color
   , colorAlpha = lerpWord8 a1 a2 progress
   }
 
--- | Normalize an 'Animated' wrapper before rendering.
---
--- * Distributes 'Animated' over container children ('Column', 'Row').
--- * Collapses nested 'Animated' — inner config wins.
--- * All other widgets ('Styled', leaves) are returned unchanged;
---   the render engine wraps them in @RenderedAnimated@ for tween
---   interpolation.
-normalizeAnimated :: AnimatedConfig -> Widget -> Widget
--- Inner Animated wins: strip the outer config.
-normalizeAnimated _outerConfig (Animated innerConfig child) =
-  Animated innerConfig (normalizeAnimated innerConfig child)
--- Distribute over containers: wrap each child's widget in Animated,
--- preserving the LayoutItem key.
-normalizeAnimated config (Column settings) =
-  Column settings { lsWidgets = map (wrapLayoutItemAnimated config) (lsWidgets settings) }
-normalizeAnimated config (Row settings) =
-  Row settings { lsWidgets = map (wrapLayoutItemAnimated config) (lsWidgets settings) }
-normalizeAnimated config (Stack items) =
-  Stack (map (wrapLayoutItemAnimated config) items)
--- Everything else (Styled, leaves): return unchanged.
--- The caller wraps the result in Animated for the render engine.
-normalizeAnimated _config other = other
-
--- | Wrap a 'LayoutItem''s widget in 'Animated', preserving the key.
-wrapLayoutItemAnimated :: AnimatedConfig -> LayoutItem -> LayoutItem
-wrapLayoutItemAnimated config li = li { liWidget = Animated config (liWidget li) }
+-- | Interpolate between two shapes by lerping each corner's radius.
+interpolateCorners :: Corners -> Corners -> Double -> Corners
+interpolateCorners (Corners a1 b1 c1 d1) (Corners a2 b2 c2 d2) progress =
+  Corners (lerp a1 a2) (lerp b1 b2) (lerp c1 c2) (lerp d1 d2)
+  where lerp from to = from + (to - from) * progress
 
 -- | How an image should be scaled within its bounds.
 data ScaleType
   = ScaleFit   -- ^ Scale to fit within bounds, preserving aspect ratio.
   | ScaleFill  -- ^ Scale to fill bounds, preserving aspect ratio (may crop).
   | ScaleNone  -- ^ No scaling; display at native resolution.
-  deriving (Show, Eq)
+  deriving (Show, Eq, Enum, Bounded)
 
 -- | A platform resource name (e.g. @"ic_launcher"@, @"logo"@).
 -- Wraps a 'Text' value that identifies a drawable\/image resource
@@ -439,8 +603,13 @@ newtype ResourceName = ResourceName { unResourceName :: Text }
 -- | Source of image data for an 'Image' widget.
 data ImageSource
   = ImageResource ResourceName  -- ^ Platform resource by name.
+  | ImageIcon ResourceName Color
+    -- ^ An icon with a tint. We draw it in this color instead.
   | ImageData ByteString        -- ^ Raw image bytes (PNG/JPEG).
   | ImageFile FilePath          -- ^ Absolute file path to an image on disk.
+  | ImageStream Text
+    -- ^ Frames drawn into it by key with 'Hatter.CallVideo.showVideoFrame',
+    -- the last one staying until the next.
   deriving (Show, Eq)
 
 -- | Configuration for an image widget.
@@ -509,12 +678,23 @@ coloredText :: Color -> Text -> Widget
 coloredText color txt =
   Text $ TextConfig { tcLabel = txt, tcFontConfig = Nothing, tcTextColor = Just color }
 
+-- | A 'Secondary' button.
 button :: Text -> Action -> Widget
 button txt action = Button $ ButtonConfig
-  { bcLabel = txt, bcAction = action, bcFontConfig = Nothing, bcTextColor = Nothing }
+  { bcLabel = txt, bcAction = action, bcFontConfig = Nothing, bcTextColor = Nothing, bcEmphasis = Secondary
+  , bcEnabled = True }
+
+-- | An on/off switch, firing the action as the user flips it.
+switch :: Bool -> Action -> Widget
+switch on action = Switch SwitchConfig { swOn = on, swAction = action }
+
+-- | A badge with a count.
+badge :: Int -> Widget
+badge count = Badge BadgeConfig { bdCount = count, bdQuiet = False }
 
 -- | Wrap a widget in a 'LayoutItem' with no explicit key.
--- The diff algorithm will use the child's list index as its key.
+-- The diff algorithm will match it by its place in the list, counted from
+-- the end or else from the start.
 item :: Widget -> LayoutItem
 item widget = LayoutItem { liKey = Nothing, liWidget = widget }
 
@@ -527,6 +707,11 @@ keyedItem keyValue widget = LayoutItem { liKey = Just (WidgetKey keyValue), liWi
 -- | Build a non-scrollable vertical container.
 column :: [Widget] -> Widget
 column widgets = Column LayoutSettings { lsWidgets = map item widgets, lsScrollable = False }
+
+-- | Build a list that starts at the first item.
+lazyColumn :: [LayoutItem] -> Widget
+lazyColumn items = LazyColumn LazyConfig
+  { lcItems = items, lcAtEnd = False, lcOnScroll = Nothing, lcJump = Jump 0 Nothing }
 
 stack :: [Widget] -> Widget
 stack widgets = Stack $ item <$> widgets
@@ -558,6 +743,10 @@ data Widget
     -- ^ A tappable button with a label and click handler.
   | TextInput TextInputConfig
     -- ^ A text input field.
+  | Switch SwitchConfig
+    -- ^ An on/off switch.
+  | Badge BadgeConfig
+    -- ^ A count in a badge. Not on watchOS yet.
   | Column LayoutSettings
     -- ^ A vertical container laying out children top-to-bottom.
     -- When @'lsScrollable' = 'True'@, renders as a vertically scrollable container.
@@ -567,6 +756,14 @@ data Widget
   | Stack [LayoutItem]
     -- ^ A z-order container: children overlap, first at bottom, last on top.
     -- Maps to FrameLayout (Android), plain UIView (iOS), ZStack (watchOS).
+  | LazyColumn LazyConfig
+    -- ^ A vertically scrolling list that makes native views only for the
+    -- items on screen, and reuses them as it scrolls, so it suits long
+    -- lists.  Each item is laid out as a child of a 'Column'.
+    -- Keyed items stay where they are on screen when items before them
+    -- come or go (key all of them or none).
+    -- A 'LazyColumn' inside another one's items is not supported. We don't
+    -- support lists on watchOS yet.
   | Image ImageConfig
     -- ^ An image widget displaying resource, file, or raw data.
   | WebView WebViewConfig
@@ -575,6 +772,25 @@ data Widget
     -- ^ An embedded map view (native MapKit on iOS, placeholder elsewhere).
   | Styled WidgetStyle Widget
     -- ^ Apply visual style overrides to a child widget.
+  | Tappable Action Widget
+    -- ^ Fires the action when the child is tapped, whatever it is. If
+    -- there are several handlers for the same tap, long press or swipe, we only
+    -- call the innermost one. On watchOS, only buttons and switches handle taps,
+    -- and nothing handles long presses.
+  | LongPressable Action Widget
+    -- ^ Fires the action when the child is held, whatever it is. It can
+    -- wrap a 'Tappable' or be wrapped by one, for both.
+  | Swipeable Action Widget
+    -- ^ Fires the action when the user swipes the child to the right on a
+    -- touch screen. The child moves with the finger and goes back. Only on
+    -- Android, iOS and in browsers.
+  | Labelled Text Widget
+    -- ^ What screen readers say for the child, for one with no text of
+    -- its own, such as a button showing only an icon.
+  | Covered Bool Widget
+    -- ^ Hide the child from screen readers while something covers it, such as an
+    -- open menu. In browsers, we hide it from the keyboard too. The desktop,
+    -- the terminal and watchOS don't support this yet.
   | Animated AnimatedConfig Widget
     -- ^ Animate property changes on the child widget using keyframes.
     -- When wrapping a container ('Column', 'Row'), the animation is

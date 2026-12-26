@@ -9,25 +9,16 @@
  */
 
 #include <jni.h>
+#include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <android/log.h>
 #include "HsFFI.h"
+#include "Hatter.h"
 #include "JniBridge.h"
-#include "PermissionBridge.h"
-#include "SecureStorageBridge.h"
-#include "BleBridge.h"
-#include "DialogBridge.h"
-#include "LocationBridge.h"
-#include "AuthSessionBridge.h"
-#include "CameraBridge.h"
-#include "BottomSheetBridge.h"
-#include "HttpBridge.h"
-#include "NetworkStatusBridge.h"
-#include "AnimationBridge.h"
-#include "RedrawBridge.h"
-#include "PlatformSignInBridge.h"
+#include "jni_helpers.h"
 
 /* Deduplicate registerForeignExports to prevent OOM on armv7a.
  *
@@ -68,68 +59,13 @@ void __wrap_registerForeignExports(struct ForeignExportsList *exports) {
     __real_registerForeignExports(exports);
 }
 
-/* Runs the user's Haskell main via RTS API (cbits/run_main.c).
- * Returns the opaque AppContext pointer. */
-extern void *haskellRunMain(void);
-
-/* Locale detection (cbits/locale.c) */
-extern void setSystemLocale(const char *locale);
-
-/* Log detected locale from Haskell (Hatter.Locale) */
-extern void haskellLogLocale(void);
-
-/* App files directory (cbits/files_dir.c) */
-extern void setAppFilesDir(const char *path);
-
-/* Device info (cbits/device_info.c) */
-extern void setDeviceModel(const char *value);
-extern void setDeviceOsVersion(const char *value);
-extern void setDeviceScreenDensity(const char *value);
-extern void setDeviceScreenWidth(const char *value);
-extern void setDeviceScreenHeight(const char *value);
-
-/* Log device info from Haskell (Hatter.DeviceInfo) */
-extern void haskellLogDeviceInfo(void);
-
-/* Haskell foreign exports */
-extern void haskellOnLifecycle(void *ctx, int eventType);
-extern void haskellRenderUI(void *ctx);
-extern void haskellOnUIEvent(void *ctx, int callbackId);
-extern void haskellOnUITextChange(void *ctx, int callbackId, const char *text);
-extern void haskellOnPermissionResult(void *ctx, int32_t requestId, int32_t statusCode);
-extern void haskellOnSecureStorageResult(void *ctx, int32_t requestId,
-                                          int32_t statusCode, const char *value);
-extern void haskellOnBleScanResult(void *ctx, const char *name, const char *address, int32_t rssi,
-                                   const uint8_t *advertisement, int32_t advertisement_length);
-extern void haskellOnDialogResult(void *ctx, int32_t requestId, int32_t actionCode);
-extern void haskellOnLocationUpdate(void *ctx, double lat, double lon, double alt, double acc);
-extern void haskellOnAuthSessionResult(void *ctx, int32_t requestId,
-                                        int32_t statusCode,
-                                        const char *redirectUrl,
-                                        const char *errorMessage);
-extern void haskellOnCameraResult(void *ctx, int32_t requestId,
-                                   int32_t statusCode,
-                                   const uint8_t *imageData, int32_t imageDataLen,
-                                   int32_t width, int32_t height);
-extern void haskellOnBottomSheetResult(void *ctx, int32_t requestId, int32_t actionCode);
-extern void haskellOnHttpResult(void *ctx, int32_t requestId,
-                                 int32_t resultCode, int32_t httpStatus,
-                                 const char *headers,
-                                 const char *body, int32_t bodyLen);
-extern void haskellOnNetworkStatusChange(void *ctx, int connected, int transport);
-extern void haskellOnAnimationFrame(void *ctx, double timestampMs);
-extern void haskellOnPlatformSignInResult(void *ctx, int32_t requestId,
-                                           int32_t statusCode,
-                                           const char *identityToken,
-                                           const char *userId,
-                                           const char *email,
-                                           const char *fullName,
-                                           int32_t provider);
-
-/* Android UI bridge (from ui_bridge_android.c) */
-extern void setup_android_ui_bridge(JNIEnv *env, jobject activity, void *haskellCtx);
-extern void android_handle_click(JNIEnv *env, jobject view, void *haskellCtx);
-extern void android_handle_text_change(JNIEnv *env, jobject view, jstring text, void *haskellCtx);
+/* These bridges don't need an activity. */
+extern void setup_android_notification_bridge(JNIEnv *env);
+extern void setup_android_push_bridge(JNIEnv *env);
+extern void setup_android_call_audio_bridge(JNIEnv *env);
+extern void setup_android_picture_bridge(JNIEnv *env);
+extern void setup_android_call_video_bridge(JNIEnv *env);
+extern void setup_android_ui_bridge(JNIEnv *env);
 
 /* Android permission bridge (from permission_bridge_android.c) */
 extern void setup_android_permission_bridge(JNIEnv *env, jobject activity, void *haskellCtx);
@@ -169,28 +105,80 @@ extern void setup_android_redraw_bridge(JNIEnv *env, jobject activity, void *has
 /* Android platform sign-in bridge (from platform_sign_in_android.c) */
 extern void setup_android_platform_sign_in_bridge(JNIEnv *env, jobject activity, void *haskellCtx);
 
-/* Lifecycle event codes (must match Hatter.h) */
-#define LIFECYCLE_CREATE     0
-#define LIFECYCLE_START      1
-#define LIFECYCLE_RESUME     2
-#define LIFECYCLE_PAUSE      3
-#define LIFECYCLE_STOP       4
-#define LIFECYCLE_DESTROY    5
-#define LIFECYCLE_LOW_MEMORY 6
+/* The runtime's messages, as an uncaught exception's, which it writes to
+ * stderr, where Android keeps nothing of an app's. */
+typedef void RtsMsgFunction(const char *format, va_list args);
+extern RtsMsgFunction *errorMsgFn;
+extern RtsMsgFunction *fatalInternalErrorFn;
+
+static void log_rts_error(const char *format, va_list args)
+{
+    __android_log_vprint(ANDROID_LOG_ERROR, "Hatter", format, args);
+}
+
+/* Set by the app's build, like iOS passes its own to hatter_hs_init. */
+#ifndef HATTER_RTS_OPTS
+#define HATTER_RTS_OPTS NULL
+#endif
 
 /* Opaque Haskell context pointer, created during JNI_OnLoad */
 static void *g_haskell_ctx = NULL;
 
+/* Set the screen density, width and height from a Resources object. */
+static void
+set_display_metrics(JNIEnv *env, jobject resources)
+{
+    static char densityBuf[32];
+    static char widthBuf[32];
+    static char heightBuf[32];
+
+    jclass resourcesClass = (*env)->FindClass(env, "android/content/res/Resources");
+    jmethodID getDisplayMetrics = (*env)->GetMethodID(env, resourcesClass,
+        "getDisplayMetrics", "()Landroid/util/DisplayMetrics;");
+    jobject metrics = (*env)->CallObjectMethod(env, resources, getDisplayMetrics);
+    jclass dmClass = (*env)->FindClass(env, "android/util/DisplayMetrics");
+
+    snprintf(densityBuf, sizeof(densityBuf), "%.2f",
+        (*env)->GetFloatField(env, metrics, (*env)->GetFieldID(env, dmClass, "density", "F")));
+    setDeviceScreenDensity(densityBuf);
+    snprintf(widthBuf, sizeof(widthBuf), "%d",
+        (*env)->GetIntField(env, metrics, (*env)->GetFieldID(env, dmClass, "widthPixels", "I")));
+    setDeviceScreenWidth(widthBuf);
+    snprintf(heightBuf, sizeof(heightBuf), "%d",
+        (*env)->GetIntField(env, metrics, (*env)->GetFieldID(env, dmClass, "heightPixels", "I")));
+    setDeviceScreenHeight(heightBuf);
+
+    (*env)->DeleteLocalRef(env, dmClass);
+    (*env)->DeleteLocalRef(env, metrics);
+    (*env)->DeleteLocalRef(env, resourcesClass);
+}
+
+static jclass g_database_key = NULL;
+
+static int android_database_key(unsigned char *out)
+{
+    const JavaResult key = CALL_JAVA_RETURNING(JAVA_BYTES, g_database_key, "get", java_context());
+    const int ok = key.length == 32;
+    if (ok) {
+        memcpy(out, key.bytes, 32);
+    }
+    free(key.bytes);
+    return ok;
+}
+
 JNIEXPORT jint JNICALL
 JNI_OnLoad(JavaVM *vm, void *reserved)
 {
-    hs_init(NULL, NULL);
+    errorMsgFn = log_rts_error;
+    fatalInternalErrorFn = log_rts_error;
+    hatter_hs_init(HATTER_RTS_OPTS);
 
     /* Pre-haskellRunMain platform init: set globals that Haskell code may
        read immediately (e.g. in startMobileApp callbacks). */
     {
         JNIEnv *env;
         (*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6);
+        hatter_java_init(vm, env);
 
         /* Locale: Locale.getDefault().toLanguageTag() (static, no context needed) */
         jclass localeClass = (*env)->FindClass(env, "java/util/Locale");
@@ -207,10 +195,7 @@ JNI_OnLoad(JavaVM *vm, void *reserved)
         /* Files dir: ActivityThread.currentApplication().getFilesDir().
            The Application exists before any Activity, so this is available
            during JNI_OnLoad (called from System.loadLibrary). */
-        jclass atClass = (*env)->FindClass(env, "android/app/ActivityThread");
-        jmethodID currentApp = (*env)->GetStaticMethodID(env, atClass,
-            "currentApplication", "()Landroid/app/Application;");
-        jobject app = (*env)->CallStaticObjectMethod(env, atClass, currentApp);
+        jobject app = hatter_application;
         if (app) {
             jclass ctxClass = (*env)->FindClass(env, "android/content/Context");
             jmethodID getFilesDir = (*env)->GetMethodID(env, ctxClass,
@@ -227,6 +212,11 @@ JNI_OnLoad(JavaVM *vm, void *reserved)
             }
         }
 
+        /* Register this here, because a service can start the app without an
+           activity. */
+        g_database_key = hatter_java_class(env, "me/jappie/hatter/HatterDatabaseKey");
+        database_key_register_impl(android_database_key);
+
         /* Device info: Build.MODEL */
         {
             jclass buildClass = (*env)->FindClass(env, "android/os/Build");
@@ -238,6 +228,33 @@ JNI_OnLoad(JavaVM *vm, void *reserved)
             (*env)->ReleaseStringUTFChars(env, jmodel, cmodel);
         }
 
+        /* Device info: the name the user gave the device in the system
+           settings (Settings.Global "device_name"). Not every device has
+           one, and then the model stands in. */
+        if (app) {
+            jclass ctxClass = (*env)->FindClass(env, "android/content/Context");
+            jmethodID getResolver = (*env)->GetMethodID(env, ctxClass,
+                "getContentResolver", "()Landroid/content/ContentResolver;");
+            jobject resolver = (*env)->CallObjectMethod(env, app, getResolver);
+            jclass globalClass = (*env)->FindClass(env, "android/provider/Settings$Global");
+            jmethodID getString = (*env)->GetStaticMethodID(env, globalClass, "getString",
+                "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;");
+            jstring jkeyName = (*env)->NewStringUTF(env, "device_name");
+            jstring jname = (*env)->CallStaticObjectMethod(env, globalClass, getString,
+                resolver, jkeyName);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+                jname = NULL;
+            }
+            if (jname) {
+                const char *cname = (*env)->GetStringUTFChars(env, jname, NULL);
+                if (cname[0] != '\0') {
+                    setDeviceName(strdup(cname));
+                }
+                (*env)->ReleaseStringUTFChars(env, jname, cname);
+            }
+        }
+
         /* Device info: Build.VERSION.RELEASE */
         {
             jclass versionClass = (*env)->FindClass(env, "android/os/Build$VERSION");
@@ -245,6 +262,7 @@ JNI_OnLoad(JavaVM *vm, void *reserved)
                 "RELEASE", "Ljava/lang/String;");
             jstring jrelease = (*env)->GetStaticObjectField(env, versionClass, releaseField);
             const char *crelease = (*env)->GetStringUTFChars(env, jrelease, NULL);
+            setDeviceSystem("Android");
             setDeviceOsVersion(strdup(crelease));
             (*env)->ReleaseStringUTFChars(env, jrelease, crelease);
         }
@@ -254,31 +272,16 @@ JNI_OnLoad(JavaVM *vm, void *reserved)
             jclass resourcesClass = (*env)->FindClass(env, "android/content/res/Resources");
             jmethodID getSystem = (*env)->GetStaticMethodID(env, resourcesClass,
                 "getSystem", "()Landroid/content/res/Resources;");
-            jobject resources = (*env)->CallStaticObjectMethod(env, resourcesClass, getSystem);
-            jmethodID getDisplayMetrics = (*env)->GetMethodID(env, resourcesClass,
-                "getDisplayMetrics", "()Landroid/util/DisplayMetrics;");
-            jobject metrics = (*env)->CallObjectMethod(env, resources, getDisplayMetrics);
-
-            jclass dmClass = (*env)->FindClass(env, "android/util/DisplayMetrics");
-
-            jfieldID densityField = (*env)->GetFieldID(env, dmClass, "density", "F");
-            float density = (*env)->GetFloatField(env, metrics, densityField);
-            char densityBuf[32];
-            snprintf(densityBuf, sizeof(densityBuf), "%.2f", density);
-            setDeviceScreenDensity(strdup(densityBuf));
-
-            jfieldID widthField = (*env)->GetFieldID(env, dmClass, "widthPixels", "I");
-            int width = (*env)->GetIntField(env, metrics, widthField);
-            char widthBuf[32];
-            snprintf(widthBuf, sizeof(widthBuf), "%d", width);
-            setDeviceScreenWidth(strdup(widthBuf));
-
-            jfieldID heightField = (*env)->GetFieldID(env, dmClass, "heightPixels", "I");
-            int height = (*env)->GetIntField(env, metrics, heightField);
-            char heightBuf[32];
-            snprintf(heightBuf, sizeof(heightBuf), "%d", height);
-            setDeviceScreenHeight(strdup(heightBuf));
+            set_display_metrics(env,
+                (*env)->CallStaticObjectMethod(env, resourcesClass, getSystem));
         }
+
+        setup_android_notification_bridge(env);
+        setup_android_push_bridge(env);
+        setup_android_call_audio_bridge(env);
+        setup_android_picture_bridge(env);
+        setup_android_call_video_bridge(env);
+        setup_android_ui_bridge(env);
     }
 
     g_haskell_ctx = haskellRunMain();
@@ -299,20 +302,29 @@ JNI_OnUnload(JavaVM *vm, void *reserved)
 JNIEXPORT void JNICALL
 JNI_METHOD(renderUI)(JNIEnv *env, jobject thiz)
 {
-    /* The bridge setups are one-time initialization: they resolve JNI method
-     * IDs, cache the activity, register callbacks, and (in
-     * setup_android_ui_bridge) reset the node pool to g_next_node_id = 1.
+    /* The bridge setups run once per activity: they resolve JNI method
+     * IDs, cache the activity, and register callbacks.
      *
      * renderUI() is called both for the initial render and for every
-     * subsequent redraw (Activity.requestRedraw -> renderUI). Re-running setup
-     * on each redraw wiped the native node pool while the Haskell render state
-     * kept the old node IDs, so setStrProp/addChild targeted freed nodes and
-     * callback-driven redraws never reached the screen. Initialise the bridges
-     * once, then only render — matching the iOS bridge, which sets up once at
-     * init and whose renderUI just calls haskellRenderUI. */
-    static int g_bridges_initialized = 0;
-    if (!g_bridges_initialized) {
-        setup_android_ui_bridge(env, thiz, g_haskell_ctx);
+     * subsequent redraw (Activity.requestRedraw -> renderUI).
+     *
+     * Android recreates the activity in the same process after Back or a
+     * rotation, and the views went with the old one. The bridges then take
+     * the new activity, and Haskell forgets its views to create them all
+     * again. So it does for the first one, as an error may have been rendered
+     * before, for a push without an activity. */
+    static jobject g_bridges_activity = NULL;
+    if (!g_bridges_activity || !(*env)->IsSameObject(env, thiz, g_bridges_activity)) {
+        if (g_bridges_activity) {
+            (*env)->DeleteGlobalRef(env, g_bridges_activity);
+        }
+        haskellResetUI(g_haskell_ctx);
+        g_bridges_activity = (*env)->NewGlobalRef(env, thiz);
+        /* A rotated or resized window comes with a new activity. */
+        jclass activityClass = (*env)->GetObjectClass(env, thiz);
+        jmethodID getResources = (*env)->GetMethodID(env, activityClass,
+            "getResources", "()Landroid/content/res/Resources;");
+        set_display_metrics(env, (*env)->CallObjectMethod(env, thiz, getResources));
         setup_android_permission_bridge(env, thiz, g_haskell_ctx);
         setup_android_secure_storage_bridge(env, thiz, g_haskell_ctx);
         setup_android_ble_bridge(env, thiz, g_haskell_ctx);
@@ -326,21 +338,29 @@ JNI_METHOD(renderUI)(JNIEnv *env, jobject thiz)
         setup_android_animation_bridge(env, thiz, g_haskell_ctx);
         setup_android_redraw_bridge(env, thiz, g_haskell_ctx);
         setup_android_platform_sign_in_bridge(env, thiz, g_haskell_ctx);
-        g_bridges_initialized = 1;
     }
     haskellRenderUI(g_haskell_ctx);
 }
 
 JNIEXPORT void JNICALL
-JNI_METHOD(onButtonClick)(JNIEnv *env, jobject thiz, jobject view)
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterViews, onEvent)(JNIEnv *env, jclass clazz, jint callbackId)
 {
-    android_handle_click(env, view, g_haskell_ctx);
+    haskellOnUIEvent(g_haskell_ctx, callbackId);
 }
 
 JNIEXPORT void JNICALL
-JNI_METHOD(onTextChange)(JNIEnv *env, jobject thiz, jobject view, jstring text)
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterViews, onTextChange)(JNIEnv *env, jclass clazz, jint callbackId, jbyteArray jtext)
 {
-    android_handle_text_change(env, view, text, g_haskell_ctx);
+    char *text = hatter_bytes(env, jtext);
+    haskellOnUITextChange(g_haskell_ctx, callbackId, text);
+    free(text);
+}
+
+/* Where a list is, by Hatter.Action.ListPosition's number. */
+JNIEXPORT void JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterList, onScrolled)(JNIEnv *env, jclass clazz, jint callbackId, jint position)
+{
+    haskellOnUIScroll(g_haskell_ctx, callbackId, position);
 }
 
 /* Lifecycle JNI callbacks */
@@ -378,6 +398,87 @@ JNIEXPORT void JNICALL
 JNI_METHOD(onLifecycleDestroy)(JNIEnv *env, jobject thiz)
 {
     haskellOnLifecycle(g_haskell_ctx, LIFECYCLE_DESTROY);
+}
+
+JNIEXPORT jboolean JNICALL
+JNI_METHOD(onBackPressedNative)(JNIEnv *env, jobject thiz)
+{
+    return haskellOnBack(g_haskell_ctx) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+JNI_METHOD(onNotificationOpenedNative)(JNIEnv *env, jobject thiz, jbyteArray jkey)
+{
+    char *key = hatter_bytes(env, jkey);
+    haskellOnNotificationOpened(g_haskell_ctx, key);
+    free(key);
+}
+
+/* Pass a button of a call notification to Haskell: 0 answers, 1 declines and 2
+ * hangs up. Any thread can call this. */
+JNIEXPORT void JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterNotifications, onCallButton)(JNIEnv *env, jclass clazz, jbyteArray jkey, jint button)
+{
+    char *key = hatter_bytes(env, jkey);
+    haskellOnCallButton(g_haskell_ctx, key, button);
+    free(key);
+}
+
+/* Pass a push app's broadcast to Haskell. kind is one of PUSH_*. */
+JNIEXPORT void JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterPush, onPush)(JNIEnv *env, jclass clazz, jint kind, jbyteArray jtoken,
+                                                   jbyteArray jtext, jbyteArray jmessage)
+{
+    char *token = hatter_bytes(env, jtoken);
+    char *text = hatter_bytes(env, jtext);
+    char *message = hatter_bytes(env, jmessage);
+    haskellOnPush(g_haskell_ctx, kind, token, text, (const uint8_t *)message, (*env)->GetArrayLength(env, jmessage));
+    free(token);
+    free(text);
+    free(message);
+}
+
+/* Render a lazy column's item at the position into a row: the row given
+ * (0 for none) or a new one, or 0 for nothing to show. */
+JNIEXPORT jint JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterList, bindRow)(JNIEnv *env, jclass clazz, jint listId, jint rowId, jint position)
+{
+    return haskellOnLazyBind(g_haskell_ctx, listId, rowId, position);
+}
+
+/* The key of a lazy column's item, as the adapter's stable ID for it. */
+JNIEXPORT jlong JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterList, itemKey)(JNIEnv *env, jclass clazz, jint listId, jint position)
+{
+    return haskellLazyItemKey(g_haskell_ctx, listId, position);
+}
+
+/* Get the shape of a lazy column item for the adapter's view type. */
+JNIEXPORT jlong JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterList, itemShape)(JNIEnv *env, jclass clazz, jint listId, jint position)
+{
+    return haskellLazyItemShape(g_haskell_ctx, listId, position);
+}
+
+JNIEXPORT void JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterFiles, onPicturePicked)(JNIEnv *env, jclass clazz, jbyteArray jpng)
+{
+    char *png = hatter_bytes(env, jpng);
+    haskellOnPicturePicked(g_haskell_ctx, (const uint8_t *)png, (*env)->GetArrayLength(env, jpng));
+    free(png);
+}
+
+/* Pass the copy of a file that the user picked to Haskell. The path and name are
+ * in UTF-8. */
+JNIEXPORT void JNICALL
+JNI_METHOD_NAME2(JNI_PACKAGE, HatterFiles, onPicked)(JNIEnv *env, jclass clazz, jbyteArray jpath, jbyteArray jname,
+                                                     jlong size)
+{
+    char *path = hatter_bytes(env, jpath);
+    char *name = hatter_bytes(env, jname);
+    haskellOnFilePicked(g_haskell_ctx, path, name, (int64_t)size);
+    free(path);
+    free(name);
 }
 
 JNIEXPORT void JNICALL

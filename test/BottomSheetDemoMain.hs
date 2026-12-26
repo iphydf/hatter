@@ -10,6 +10,7 @@ import Data.Text (pack)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -19,8 +20,8 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
-import Hatter.BottomSheet (BottomSheetConfig(..), BottomSheetState(..), showBottomSheet)
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.BottomSheet (BottomSheetConfig(..), BottomSheetState, showBottomSheet)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -41,7 +42,7 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef bssRef (Just (acBottomSheetState appCtx))
+  writeIORef bssRef (Just (userBottomSheetState (acUserState appCtx)))
   platformLog "BottomSheet demo app registered"
   pure ctxPtr
 
@@ -49,10 +50,5 @@ main = do
 bottomSheetDemoView :: Action -> IO Widget
 bottomSheetDemoView onShowActions = pure $ column
   [ Text TextConfig { tcLabel = "BottomSheet Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Show Actions"
-      , bcAction     = onShowActions
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Show Actions" onShowActions
   ]

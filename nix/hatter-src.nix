@@ -10,8 +10,8 @@
 # invalidates the cross-compilation cache.
 #
 # What the (cross-)builds actually read from this tree:
-#   src/, include/, cbits/ - library Haskell + C bridge sources (lib.nix)
-#   hatter.cabal           - callCabal2nix in cross-deps.nix
+#   src/, include/, cbits/ - library Haskell + C bridge sources
+#   hatter.cabal           - callCabal2nix in hatter-library.nix
 #   LICENSE                - the cabal declares license-file: LICENSE, so the
 #                            Setup copy phase fails without it; not Haskell, but
 #                            required for the build to succeed.
@@ -25,7 +25,7 @@
 #                            sources.mobile-core-tools. Both are imported with
 #                            sources and pkgs supplied, so their ../npins
 #                            defaults never resolve against this tree.
-# test/ is deliberately excluded: cross-deps.nix strips the executable and
+# test/ is deliberately excluded: hatter-library.nix strips the executable and
 # test-suite stanzas (they cannot link on the target), and the iOS/watchOS
 # wrappers pass their entry module through mainModule, not this tree.
 { sources ? import ../npins

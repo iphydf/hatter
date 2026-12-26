@@ -10,17 +10,11 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Contacts/Contacts.h>
 #import <CoreLocation/CoreLocation.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "PermissionBridge.h"
 
 #define LOG_TAG "PermissionBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnPermissionResult(void *ctx, int32_t requestId, int32_t statusCode);
+#include "LogIOS.h"
 
 /* ---- Location manager delegate ---- */
 
@@ -146,8 +140,6 @@ static void ios_permission_request(void *ctx, int32_t permissionCode, int32_t re
  */
 void setup_ios_permission_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     permission_register_impl(ios_permission_request, ios_permission_check);
 
     LOGI("iOS permission bridge initialized");

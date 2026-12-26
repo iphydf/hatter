@@ -3,7 +3,7 @@
 # runs and start/stop scan don't crash.
 #
 # When BLE_SIM=1 (API 33+ emulator with netsim virtual Bluetooth,
-# see emulator-all.nix) the test additionally:
+# see emulator.nix) the test additionally:
 #   - starts a virtual BLE peripheral (ble_peripheral.py via bumble)
 #     in the emulator's netsim radio scene,
 #   - asserts the hatter scan callback receives its advertisement
@@ -11,7 +11,7 @@
 #   - connects to it from hatter code and asserts the connection
 #     round trip (BleConnectionEstablished / BleConnectionClosed).
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, BLE_APK, PACKAGE, ACTIVITY, WORK_DIR
 # Additionally when BLE_SIM=1:
 #   BUMBLE_PYTHON: python interpreter with the bumble package
@@ -22,6 +22,7 @@ EXIT_CODE=0
 BLE_SIM="${BLE_SIM:-0}"
 PERIPHERAL_PID=""
 
+# shellcheck disable=SC2329  # The trap calls it.
 cleanup_peripheral() {
     if [ -n "$PERIPHERAL_PID" ] && kill -0 "$PERIPHERAL_PID" 2>/dev/null; then
         kill "$PERIPHERAL_PID" 2>/dev/null || true
@@ -129,6 +130,7 @@ if [ "$BLE_SIM" = "1" ]; then
     # The virtual peripheral advertises every ~100ms; scan results
     # normally arrive within a few seconds.
     wait_for_logcat "BLE scan result:.*HatterBleSim" 90 || true
+    wait_for_logcat "BLE adv service data:" 30 || true
     LOGCAT_SCAN="$WORK_DIR/ble_logcat_scan.txt"
     "$ADB" -s "$EMULATOR_SERIAL" logcat -d '*:I' > "$LOGCAT_SCAN" 2>&1 || true
     assert_logcat "$LOGCAT_SCAN" "BLE scan result:.*HatterBleSim" \
@@ -193,6 +195,8 @@ if [ "$BLE_SIM" = "1" ]; then
     # Write "hatter!" and expect it echoed back as a notification.
     tap_button "Write" || { echo "WARNING: could not tap Write"; }
     wait_for_logcat "BLE notification: \[104,97,116,116,101,114,33\]" 30 || true
+    # The write may complete after the notification.
+    wait_for_logcat "BLE write completed" 30 || true
     LOGCAT_WRITE="$WORK_DIR/ble_logcat_write.txt"
     "$ADB" -s "$EMULATOR_SERIAL" logcat -d '*:I' > "$LOGCAT_WRITE" 2>&1 || true
     assert_logcat "$LOGCAT_WRITE" "BLE write completed" \
@@ -219,6 +223,22 @@ if [ "$BLE_SIM" = "1" ]; then
     "$ADB" -s "$EMULATOR_SERIAL" logcat -d '*:I' > "$LOGCAT_FILTERED" 2>&1 || true
     assert_logcat "$LOGCAT_FILTERED" "BLE filtered scan result:.*HatterBleSim" \
         "service-UUID-filtered scan found the peripheral"
+
+    # The service data of the peripheral matches one of these filters.
+    tap_button "Data Scan" || { echo "WARNING: could not tap Data Scan"; }
+    wait_for_logcat "BLE data scan result:.*HatterBleSim" 90 || true
+    # None of these filters matches.
+    tap_button "Other Scan" || { echo "WARNING: could not tap Other Scan"; }
+    wait_for_logcat "BLE other scan started" 30 || true
+    sleep 10
+    LOGCAT_DATA="$WORK_DIR/ble_logcat_data.txt"
+    "$ADB" -s "$EMULATOR_SERIAL" logcat -d '*:I' > "$LOGCAT_DATA" 2>&1 || true
+    assert_logcat "$LOGCAT_DATA" "BLE data scan result:.*HatterBleSim" "scan by service data found the peripheral"
+    assert_logcat "$LOGCAT_DATA" "BLE other scan started" "scan by other service data started"
+    if grep -q "BLE other scan result" "$LOGCAT_DATA"; then
+        echo "FAIL: scan by other service data found something"
+        EXIT_CODE=1
+    fi
 else
     sleep 1
 fi

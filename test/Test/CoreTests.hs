@@ -1,23 +1,18 @@
--- | Core framework tests: QuickCheck properties, unit tests, lifecycle,
--- locale parsing, and i18n translation.
+-- | Core framework tests: lifecycle, locale parsing, and i18n translation.
 module Test.CoreTests
-  ( qcProps
-  , unitTests
-  , lifecycleTests
+  ( lifecycleTests
   , localeTests
   , i18nTests
   ) where
 
 import Test.Tasty
-import Test.Tasty.QuickCheck as QC
 import Test.Tasty.HUnit
 
 import Data.Either (isLeft)
 import Data.IORef (newIORef, readIORef, modifyIORef')
-import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as Text
-import Hatter (MobileApp(..), haskellOnLifecycle)
+import Hatter.Entry (haskellOnLifecycle)
 import Hatter.Lifecycle
   ( LifecycleEvent(..)
   , loggingMobileContext
@@ -38,31 +33,10 @@ import Hatter.I18n
   , TranslateFailure(..)
   , translate
   )
-import Test.Helpers (oneTwoThree, testApp, withContext)
-
-qcProps :: TestTree
-qcProps = testGroup "(checked by QuickCheck)"
-  [ QC.testProperty "sort == sort . reverse" $
-      \list -> sort (list :: [Int]) == sort (reverse list)
-  , QC.testProperty "Fermat's little theorem" $
-      \x -> ((x :: Integer)^zeven  - x) `mod` zeven == 0
-  ]
-  where
-    zeven :: Integer
-    zeven = 7
+import Test.Helpers (withContext)
 
 allEvents :: [LifecycleEvent]
 allEvents = [Create, Start, Resume, Pause, Stop, Destroy, LowMemory]
-
-unitTests :: TestTree
-unitTests = testGroup "Unit tests"
-  [ testCase "List comparison (different length)" $
-       oneTwoThree `compare` [1,2] @?= GT
-
-  -- the following test does not hold
-  , testCase "List comparison (same length)" $
-      oneTwoThree `compare` [1,2,3] @?= EQ
-  ]
 
 lifecycleTests :: TestTree
 lifecycleTests = testGroup "Lifecycle"
@@ -76,12 +50,6 @@ lifecycleTests = testGroup "Lifecycle"
       lifecycleFromInt 7 @?= Nothing
       lifecycleFromInt (-1) @?= Nothing
       lifecycleFromInt 100 @?= Nothing
-  , testCase "callback receives dispatched event" $ do
-      ref <- newIORef ([] :: [LifecycleEvent])
-      withContext (\event -> modifyIORef' ref (++ [event])) $ \ctx ->
-        haskellOnLifecycle ctx 2
-      received <- readIORef ref
-      received @?= [Resume]
   , testCase "unknown codes are silently ignored" $ do
       ref <- newIORef (0 :: Int)
       withContext (\_ -> modifyIORef' ref (+ 1)) $ \ctx -> do
@@ -97,9 +65,6 @@ lifecycleTests = testGroup "Lifecycle"
       received @?= allEvents
   , testCase "loggingMobileContext handles all events without throwing" $
       mapM_ (onLifecycle loggingMobileContext) allEvents
-  , testCase "testApp context handles all events without throwing" $ do
-      app <- testApp
-      mapM_ (onLifecycle (maContext app)) allEvents
   ]
 
 localeTests :: TestTree

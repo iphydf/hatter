@@ -10,12 +10,12 @@ EXIT_CODE=0
 
 start_app "$WEBVIEW_APP" "webview"
 wait_for_render "webview"
-wait_for_log "$STREAM_LOG" "setStrProp.*webviewUrl" 30 || true
+wait_for_log "$STREAM_LOG" "setStrProp.*webViewUrl" 30 || true
 collect_logs "webview"
 
 # WebView node created (type=8)
 assert_log "$FULL_LOG" "createNode\(type=8\)" "createNode(type=8) — WKWebView created"
-assert_log "$FULL_LOG" "setStrProp.*webviewUrl.*example.com" "WebView URL set to example.com"
+assert_log "$FULL_LOG" "setStrProp.*webViewUrl.*example.com" "WebView URL set to example.com"
 assert_log "$FULL_LOG" "setHandler.*callback=" "setHandler registered for page-load"
 assert_log "$FULL_LOG" "setRoot" "setRoot"
 

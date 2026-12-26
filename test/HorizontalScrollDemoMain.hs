@@ -10,7 +10,7 @@ import Data.Text qualified as Text
 import Foreign.Ptr (Ptr)
 import Hatter (startMobileApp, platformLog, loggingMobileContext, MobileApp(..), newActionState, runActionM, createAction, Action)
 import Hatter.AppContext (AppContext)
-import Hatter.Widget (ButtonConfig(..), LayoutSettings(..), Widget(..), button, item)
+import Hatter.Widget (LayoutSettings(..), Widget(..), button, item)
 
 main :: IO (Ptr AppContext)
 main = do
@@ -30,6 +30,5 @@ main = do
 horizontalScrollDemoView :: Action -> Action -> IO Widget
 horizontalScrollDemoView noopAction onReachedEnd = pure $ Row (LayoutSettings
   ( map (\itemNumber -> item (button ("Item " <> Text.pack (show (itemNumber :: Int))) noopAction)) [1..20]
-  ++ [item (Button ButtonConfig
-      { bcLabel = "Reached End", bcAction = onReachedEnd, bcFontConfig = Nothing, bcTextColor = Nothing })]
+  ++ [item (button "Reached End" onReachedEnd)]
   ) True)

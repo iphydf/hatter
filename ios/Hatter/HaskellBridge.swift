@@ -19,14 +19,23 @@ class HaskellBridge {
     /// Initialize the Haskell RTS. Must be called before any other Haskell function.
     /// Uses hatter_hs_init with RtsConfig — passing argv to hs_init
     /// hangs on iOS cross-compiled builds (the argv parsing codepath is broken).
+    /// Apps set their own options as HatterRtsOptions in Info.plist. By default:
     /// -M512m: max heap 512 MiB.
     /// -xr4G: reserve only 4 GiB virtual address space (default 1 TiB is rejected by iOS).
     static func initialize() {
-        os_log("HaskellBridge: calling hatter_hs_init with -M512m -xr4G", log: bridgeLog, type: .fault)
-        hatter_hs_init("-M512m -xr4G")
+        let options = Bundle.main.object(forInfoDictionaryKey: "HatterRtsOptions") as? String ?? "-M512m -xr4G"
+        os_log("HaskellBridge: calling hatter_hs_init with %{public}@", log: bridgeLog, type: .fault, options)
+        hatter_hs_init(options)
         os_log("HaskellBridge: hatter_hs_init returned", log: bridgeLog, type: .fault)
 
         setup_ios_platform_globals()
+        setup_ios_database_key()
+        // Set these up before main. The app can use them there.
+        setup_ios_picture_bridge()
+        setup_ios_push_bridge()
+        setup_ios_notification_bridge()
+        setup_ios_call_audio_bridge()
+        setup_ios_call_video_bridge()
         os_log("HaskellBridge: platform globals set", log: bridgeLog, type: .info)
 
         context = haskellRunMain()

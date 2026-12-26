@@ -13,31 +13,23 @@
 --   * watchOS: @ASWebAuthenticationSession@
 --   * Desktop: stub returns a fake redirect URL synchronously
 --
--- The callback registry follows the same sequential 'IORef' 'Int32'
--- pattern used by "Hatter.Dialog".
--- Single callback map (only one operation type).
+-- Results come back by request number, as for the other platform
+-- requests ("Hatter.Requests").
 module Hatter.AuthSession
   ( AuthSessionResult(..)
-  , AuthSessionState(..)
-  , newAuthSessionState
+  , AuthSessionState
   , authSessionResultFromInt
   , startAuthSession
   , dispatchAuthSessionResult
   )
 where
 
-import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
-import Data.Int (Int32)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
 import Data.Text (Text)
-import Data.Text qualified as Text
-import Foreign.C.String (CString, withCString)
+import Foreign.C.String (CString)
 import Foreign.C.Types (CInt(..))
-import Foreign.Ptr (Ptr, nullPtr)
-import System.IO (hPutStrLn, stderr)
-import Unwitch.Convert.CInt qualified as CInt
-import Unwitch.Convert.Int32 qualified as Int32
+import Foreign.Ptr (Ptr)
+import Hatter.Marshal (withText)
+import Hatter.Requests (Requests, answer, request)
 
 -- | Result of an authentication session.
 data AuthSessionResult
@@ -46,30 +38,8 @@ data AuthSessionResult
   | AuthSessionError Text     -- ^ Platform-specific error message
   deriving (Show, Eq)
 
--- | Mutable state for the auth session callback registry.
-data AuthSessionState = AuthSessionState
-  { asCallbacks  :: IORef (IntMap (AuthSessionResult -> IO ()))
-    -- ^ Map from requestId -> auth session result callback
-  , asNextId     :: IORef Int32
-    -- ^ Next available request ID
-  , asContextPtr :: IORef (Ptr ())
-    -- ^ Opaque context pointer passed to the C bridge.
-    -- Set by 'AppContext.newAppContext' after the 'StablePtr' is created.
-  }
-
--- | Create a fresh 'AuthSessionState' with no pending callbacks.
--- The context pointer is initially null and must be set via
--- 'asContextPtr' before calling 'startAuthSession'.
-newAuthSessionState :: IO AuthSessionState
-newAuthSessionState = do
-  callbacks  <- newIORef IntMap.empty
-  nextId     <- newIORef 0
-  contextPtr <- newIORef nullPtr
-  pure AuthSessionState
-    { asCallbacks  = callbacks
-    , asNextId     = nextId
-    , asContextPtr = contextPtr
-    }
+-- | What waits for the platform's auth session requests.
+type AuthSessionState = Requests AuthSessionResult
 
 -- | Convert a C bridge status code to 'AuthSessionResult'.
 -- Returns 'Nothing' for unknown codes.
@@ -88,32 +58,19 @@ authSessionResultFromInt _ _                  _          = Nothing
 -- when the auth session completes (or synchronously on desktop via
 -- the stub that returns a fake redirect URL).
 startAuthSession :: AuthSessionState -> Text -> Text -> (AuthSessionResult -> IO ()) -> IO ()
-startAuthSession authSessionState authUrl callbackScheme callback = do
-  requestId <- readIORef (asNextId authSessionState)
-  modifyIORef' (asCallbacks authSessionState) (IntMap.insert (Int32.toInt requestId) callback)
-  writeIORef (asNextId authSessionState) (requestId + 1)
-  ctx <- readIORef (asContextPtr authSessionState)
-  withCString (Text.unpack authUrl) $ \cUrl ->
-    withCString (Text.unpack callbackScheme) $ \cScheme ->
-      c_authSessionStart ctx (Int32.toCInt requestId) cUrl cScheme
+startAuthSession authSessionState authUrl callbackScheme callback =
+  request authSessionState callback $ \ctx requestId ->
+    withText authUrl $ \cUrl ->
+      withText callbackScheme $ \cScheme ->
+        c_authSessionStart ctx requestId cUrl cScheme
 
 -- | Dispatch an auth session result from the platform back to the
 -- registered Haskell callback. Removes the callback after firing.
--- Unknown request IDs or status codes are silently logged to stderr.
+-- Unknown request IDs or status codes are logged.
 dispatchAuthSessionResult :: AuthSessionState -> CInt -> CInt -> Maybe Text -> Maybe Text -> IO ()
 dispatchAuthSessionResult authSessionState requestId statusCode maybeRedirectUrl maybeErrorMsg =
-  case authSessionResultFromInt statusCode maybeRedirectUrl maybeErrorMsg of
-    Nothing -> hPutStrLn stderr $
-      "dispatchAuthSessionResult: unknown status code " ++ show statusCode
-    Just result -> do
-      let reqKey = CInt.toInt requestId
-      callbacks <- readIORef (asCallbacks authSessionState)
-      case IntMap.lookup reqKey callbacks of
-        Just callback -> do
-          modifyIORef' (asCallbacks authSessionState) (IntMap.delete reqKey)
-          callback result
-        Nothing -> hPutStrLn stderr $
-          "dispatchAuthSessionResult: unknown request ID " ++ show requestId
+  answer "dispatchAuthSessionResult" authSessionState requestId statusCode
+    (authSessionResultFromInt statusCode maybeRedirectUrl maybeErrorMsg)
 
 -- | FFI import: start an auth session via the C bridge.
 foreign import ccall "auth_session_start"

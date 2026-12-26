@@ -27,6 +27,7 @@ import Data.Text (Text, pack)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -36,6 +37,7 @@ import Hatter
   , createAction
   )
 import Hatter.AppContext (AppContext(..), derefAppContext)
+import Data.List.NonEmpty (NonEmpty(..))
 import Data.UUID.Types qualified as UUID
 import Hatter.Ble
   ( BleState(..)
@@ -43,7 +45,9 @@ import Hatter.Ble
   , BleAdvertisement(..)
   , BleAdvertisementWithErrors(..)
   , BleDeviceAddress(..)
+  , BleScanFilter(..)
   , BleServiceUuid(..)
+  , ManufacturerId(..)
   , BleCharacteristicUuid(..)
   , BleCharacteristicValue(..)
   , BleMtu(..)
@@ -62,7 +66,7 @@ import Hatter.Ble
   , subscribeBleCharacteristic
   , requestBleMtu
   )
-import Hatter.Widget (ButtonConfig(..), TextConfig(..), Widget(..), column)
+import Hatter.Widget (TextConfig(..), Widget(..), column, button)
 
 -- | Service served by the virtual test peripheral.
 demoServiceUuid :: BleServiceUuid
@@ -92,7 +96,8 @@ main = do
     -- (see ios/Hatter/ContentView.swift): 0 = Check Adapter,
     -- 1 = Start Scan, 2 = Stop Scan, 3 = Connect, 4 = Disconnect,
     -- 5 = Discover, 6 = Read, 7 = Write, 8 = Subscribe,
-    -- 9 = Request Mtu, 10 = Filtered Scan.
+    -- 9 = Request Mtu, 10 = Filtered Scan, 11 = Data Scan,
+    -- 12 = Other Scan.
     check <- createAction $ do
       adapterStatus <- checkBleAdapter
       platformLog ("BLE adapter: " <> pack (show adapterStatus))
@@ -147,11 +152,17 @@ main = do
         case result of
           Left gattError -> platformLog ("BLE mtu failed: " <> pack (show gattError))
           Right granted  -> platformLog ("BLE mtu granted: " <> pack (show (unBleMtu granted)))
-    filteredScan <- createAction $ do
-      Just bleState <- readIORef bleStateRef
-      startFilteredBleScan bleState demoServiceUuid $ \scanResult ->
-        platformLog ("BLE filtered scan result: " <> pack (show scanResult))
-      platformLog "BLE filtered scan started"
+    let filteredBy name filters = createAction $ do
+          Just bleState <- readIORef bleStateRef
+          startFilteredBleScan bleState filters $ \scanResult ->
+            platformLog ("BLE " <> name <> " scan result: " <> pack (show scanResult))
+          platformLog ("BLE " <> name <> " scan started")
+        -- The peripheral has the bytes 2A 63 for this service.
+        demoData = BleScanServiceData (UUID.fromWords 0x0000FEED 0x00001000 0x80000080 0x5F9B34FB)
+        beacon = BleScanManufacturerData (ManufacturerId 0x004C) "\x02\x15"
+    filteredScan <- filteredBy "filtered" (pure (BleScanService demoServiceUuid))
+    dataScan <- filteredBy "data" (beacon :| [demoData "\x2A"])
+    otherScan <- filteredBy "other" (beacon :| [demoData "\x2B"])
     pure
       [ ("Check Adapter", check)
       , ("Start Scan", start)
@@ -164,6 +175,8 @@ main = do
       , ("Subscribe", subscribe)
       , ("Request Mtu", mtu)
       , ("Filtered Scan", filteredScan)
+      , ("Data Scan", dataScan)
+      , ("Other Scan", otherScan)
       ]
   ctxPtr <- startMobileApp MobileApp
     { maContext     = loggingMobileContext
@@ -171,7 +184,7 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef bleStateRef (Just (acBleState appCtx))
+  writeIORef bleStateRef (Just (userBleState (acUserState appCtx)))
   pure ctxPtr
 
 -- | Scan callback: log the result (advertisement payloads on their
@@ -238,5 +251,4 @@ bleDemoView actions = pure $ column
 
 -- | A button for one labelled action.
 actionButton :: (Text, Action) -> Widget
-actionButton (label, action) = Button ButtonConfig
-  { bcLabel = label, bcAction = action, bcFontConfig = Nothing, bcTextColor = Nothing }
+actionButton (label, action) = button label action

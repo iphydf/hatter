@@ -7,25 +7,18 @@
 #   BUNDLE_ID   — me.jappie.hatter
 #   WORK_DIR    — temp dir for log files
 
-# Fatal patterns that indicate the native library failed to load on iOS.
-# When any of these appear in the log, further retries are pointless.
-IOS_FATAL_PATTERNS="dyld: Library not loaded|Symbol not found|image not found|SIGABRT|SIGSEGV|Fatal signal|EXC_BAD_ACCESS|EXC_CRASH"
+# simctl gives this to the apps, which then log each change to a view.
+export SIMCTL_CHILD_HATTER_LOG_CHANGES=1
 
-# check_fatal_log LOGFILE
-# Checks log file for fatal native-library errors.
-# If found, prints the relevant lines and returns 0 (meaning "fatal found").
-# Returns 1 if no fatal error detected.
-check_fatal_log() {
-    local logfile="$1"
-    if grep -qE "$IOS_FATAL_PATTERNS" "$logfile" 2>/dev/null; then
-        echo ""
-        echo "=== FATAL: Native library loading error detected ==="
-        grep -E "$IOS_FATAL_PATTERNS" "$logfile" | tail -20
-        echo "=== End fatal log ==="
-        echo ""
-        return 0
+# check_crashed
+# Returns 0 if the app crashed, 1 if it still runs. We look for the process,
+# because we only see the messages of the app itself in the log. The harness
+# doesn't retry a test that prints "FATAL:".
+check_crashed() {
+    if pgrep -x Hatter > /dev/null; then
+        return 1
     fi
-    return 1
+    echo "FATAL: The app crashed"
 }
 
 # dump_ios_log LOGFILE LABEL
@@ -42,7 +35,7 @@ dump_ios_log() {
 
 # wait_for_log LOGFILE PATTERN TIMEOUT_SECONDS
 # Polls LOGFILE for PATTERN every 2s.
-# Also checks for fatal native-library errors each poll cycle.
+# Also checks for a crash each poll cycle.
 # Returns 0 on success, 1 on timeout, 2 on fatal crash detected.
 wait_for_log() {
     local logfile="$1"
@@ -56,7 +49,7 @@ wait_for_log() {
         fi
         # Check for fatal errors every 10s
         if [ $((elapsed % 10)) -eq 0 ] && [ $elapsed -gt 0 ]; then
-            if check_fatal_log "$logfile"; then
+            if check_crashed; then
                 echo "ERROR: Fatal crash detected while waiting for '$pattern'"
                 return 2
             fi
@@ -66,7 +59,7 @@ wait_for_log() {
     done
     echo "WARNING: '$pattern' not found after ${timeout_seconds}s"
     # One last check: was it a crash?
-    if check_fatal_log "$logfile"; then
+    if check_crashed; then
         return 2
     fi
     return 1
@@ -85,6 +78,27 @@ assert_log() {
         echo "FAIL: $label"
         # shellcheck disable=SC2034  # set for caller
         EXIT_CODE=1
+    fi
+}
+
+# assert_no_log LOGFILE PATTERN LABEL
+# As assert_log, for a pattern that must not appear.
+assert_no_log() {
+    if grep -qE "$2" "$1" 2>/dev/null; then
+        echo "FAIL: $3"
+        # shellcheck disable=SC2034  # set for caller
+        EXIT_CODE=1
+    else
+        echo "PASS: $3"
+    fi
+}
+
+# screenshot NAME
+# Saves what the simulator shows as NAME.png in SCREENSHOT_DIR, if that's set.
+screenshot() {
+    if [ -n "${SCREENSHOT_DIR:-}" ]; then
+        mkdir -p "$SCREENSHOT_DIR"
+        xcrun simctl io "$SIM_UDID" screenshot "$SCREENSHOT_DIR/$1.png" >/dev/null 2>&1 || true
     fi
 }
 
@@ -116,13 +130,18 @@ start_app() {
 
     STREAM_LOG="$WORK_DIR/${label}_stream.txt"
     : > "$STREAM_LOG"
+    # Core Graphics complains if we draw with NaN.
     xcrun simctl spawn "$SIM_UDID" log stream \
         --level info \
-        --predicate "subsystem == \"$BUNDLE_ID\"" \
+        --predicate "subsystem == \"$BUNDLE_ID\" OR eventMessage CONTAINS \"invalid numeric value\"" \
         --style compact \
         > "$STREAM_LOG" 2>&1 &
     LOG_STREAM_PID=$!
-    sleep 1
+    # Wait for the header of the log, so that we see how the app starts.
+    for _ in {1..20}; do
+        sleep 1
+        if grep -q "^Timestamp" "$STREAM_LOG"; then break; fi
+    done
 
     xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID" "$@"
 }
@@ -135,8 +154,8 @@ wait_for_render() {
     shift
 
     local render_done=0
-    wait_for_log "$STREAM_LOG" "setRoot" 60
-    local wait_rc=$?
+    local wait_rc=0
+    wait_for_log "$STREAM_LOG" "setRoot" 60 || wait_rc=$?
     if [ $wait_rc -eq 2 ]; then
         dump_ios_log "$STREAM_LOG" "$label"
         echo "FATAL: Native library failed to load — aborting"
@@ -147,6 +166,11 @@ wait_for_render() {
     fi
 
     if [ $render_done -eq 0 ]; then
+        # Show whether the app hangs or only its log is missing.
+        dump_ios_log "$STREAM_LOG" "$label"
+        sample "$(pgrep -nx Hatter)" 1 -file "$WORK_DIR/sample.txt" || true
+        head -150 "$WORK_DIR/sample.txt" || true
+        screenshot "$label-no-render"
         echo "WARNING: setRoot not found — retrying with relaunch"
         xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true
         sleep 1
@@ -175,8 +199,9 @@ collect_logs() {
 }
 
 # cleanup_app
-# Terminates app, kills log stream, uninstalls.
+# Takes a screenshot, terminates app, kills log stream, uninstalls.
 cleanup_app() {
+    screenshot "$(basename "$0" .sh)"
     xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true
     kill "$LOG_STREAM_PID" 2>/dev/null || true
     xcrun simctl uninstall "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true

@@ -20,9 +20,8 @@ The armv7a cross-GHC uses LLVM (no NCG for ARM32). Building profiled boot
 libraries triggers a crash in `ARMAsmPrinter::emitXXStructor`. The aarch64
 cross-GHC works fine because NCG is available.
 
-Fix: Disable profiled libraries for armv7a at three levels:
-- `enableProfiledLibs = false` on the cross-GHC
-- `armv7aProfilingOverride` disabling `enableLibraryProfiling` per-package
+Fix: Disable profiled libraries for armv7a at two levels:
+- `enableProfiledLibs = false` on the cross-GHC. Packages use this by default.
 - Patch `generic-builder.nix` to skip the profiled iserv-wrapper variant
 
 ### compiler-rt armv7a architecture detection
@@ -139,7 +138,7 @@ void *dlsym(void *handle, const char *symbol) {
       if (aeabi) return aeabi; }
 #endif
 
-    /* ... normal .dynsym search ... */
+    /* ... normal .symtab search ... */
 }
 ```
 
@@ -193,10 +192,9 @@ crash. Replaced with `diag_hex` using bitwise operations (`val & 0xf`,
 
 ### Static PIE
 
-ARM32 omits the `-pie` flag used for aarch64. The ARM32 CRT startup doesn't
-reliably relocate `.dynsym` entries in static PIE binaries, causing `dlsym` to
-return pre-relocation offsets. Plain static linking (`-static` without `-pie`)
-works because `d_ptr` values in `_DYNAMIC` are already absolute addresses.
+Both architectures link iserv-proxy with `-static` and without `-pie`. Our
+`dlsym` returns the symbol values as addresses, and those are only absolute in
+a binary that isn't a PIE.
 
 ## Files Changed
 

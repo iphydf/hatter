@@ -12,23 +12,13 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include "Hatter.h"
 #include "CameraBridge.h"
 #include "JniBridge.h"
 
 #define LOG_TAG "CameraBridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-/* Haskell FFI exports (dispatches camera results back to Haskell callbacks) */
-extern void haskellOnCameraResult(void *ctx, int32_t requestId,
-                                    int32_t statusCode,
-                                    const uint8_t *imageData, int32_t imageDataLen,
-                                    int32_t width, int32_t height);
-extern void haskellOnVideoFrame(void *ctx, int32_t requestId,
-                                 const uint8_t *frameData, int32_t frameDataLen,
-                                 int32_t width, int32_t height);
-extern void haskellOnAudioChunk(void *ctx, int32_t requestId,
-                                 const uint8_t *audioData, int32_t audioDataLen);
 
 /* ---- Global state (valid only on the UI thread) ---- */
 static JNIEnv  *g_env          = NULL;
@@ -140,9 +130,10 @@ void setup_android_camera_bridge(JNIEnv *env, jobject activity, void *haskellCtx
     g_env = env;
     g_haskell_ctx = haskellCtx;
 
-    if (!g_activity) {
-        g_activity = (*env)->NewGlobalRef(env, activity);
+    if (g_activity) {
+        (*env)->DeleteGlobalRef(env, g_activity);
     }
+    g_activity = (*env)->NewGlobalRef(env, activity);
 
     jclass actClass = (*env)->GetObjectClass(env, activity);
 

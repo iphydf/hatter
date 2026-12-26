@@ -101,7 +101,9 @@ global callback, C FFI export `haskellOnAnimationTick(ctx, timestamp)`.
 
 Key difference from other bridges: the tick handler must call `renderView`
 after dispatching the callback, because animation ticks need to drive UI
-updates. No other push-based bridge (Location, Camera, BLE) triggers re-renders.
+updates. Location, BLE and video frames don't trigger re-renders, because they
+can come many times a second. Every answer to a request (a dialog, a permission,
+a photo) triggers one through `userRequestRedraw`.
 
 ## Easing Functions (pure, no prerequisites)
 
@@ -130,7 +132,7 @@ Easing curves:
 ## Files Reference
 
 Key files for understanding the current rendering pipeline:
-- `src/Hatter.hs` — `renderView`, `haskellOnUIEvent`, FFI exports
+- `src/Hatter/Entry.hs` — `renderView`, `haskellOnUIEvent`, FFI exports
 - `src/Hatter/Widget.hs` — `Widget` type, node building
 - `include/Hatter.h` — node pool, `MAX_NODES`, native protocol
 - `src/Hatter/Location.hs` — IORef callback pattern to follow for timer bridge

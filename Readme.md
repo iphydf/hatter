@@ -14,7 +14,7 @@ tight bindings on the existing UI frameworks
 provided by android and IOS.
 
 This project cross-compiles a Haskell library to Android (APK) and iOS (static library / IPA),
-with a thin platform-native UI layer (Kotlin for Android, Swift for iOS).
+with a thin platform-native UI layer (Java for Android, Objective-C, C++ and Swift for iOS).
 There is support for android wear and wearOS as well,
 because I personally want to build apps for those. 
 IOS and Android support was just a side effect.
@@ -25,6 +25,9 @@ Supports native:
 + android wearable
 + IOS
 + WearOS (IOS on wearables)
++ Linux, macOS and Windows desktops (Qt Quick)
++ browsers (WebAssembly, Angular Material)
++ terminals
 
 The library fully controls the UI.
 This is different from say Simplex chat where they call into the library to do Haskell from dirty java/swift code.
@@ -95,7 +98,11 @@ main = do
 
 `maView` is called on every render cycle and returns a `Widget` tree.
 Button taps (and other events) fire `Action` handles created via `runActionM`,
-then the framework re-renders automatically.
+then the framework re-renders automatically. We also re-render after the answer
+to a request, such as a dialog, a permission or an HTTP request. Call
+`userRequestRedraw` after all other changes, for example in a background thread
+or after a push. `maView` must not send requests, because every answer calls it
+again.
 
 
 
@@ -162,9 +169,6 @@ lib.mkAndroidLib {
   # GHC uses one-shot compilation by default; consumer modules need --make
   extraGhcFlags = ["--make" "-no-link"];
   extraModuleCopy = ''
-    # Remove hatter source files — hatter is pre-compiled in the package DB
-    rm -f Hatter.hs
-    rm -rf Hatter/
     # Copy your app's modules
     mkdir -p YourApp
     cp ${../src/YourApp/App.hs} YourApp/App.hs
@@ -211,12 +215,116 @@ adb install "$(nix-build nix/apk.nix --argstr androidArch armv7a)/your-app.apk"
 ```
 
 Your `android/` directory needs `AndroidManifest.xml` and `res/` with your
-app's name, icon, and theme. Your `MainActivity` just extends `HatterActivity`:
+app's name, icon, and theme. It needs no Java code. Declare the activity of
+Hatter in the manifest:
 
-```java
-package com.example.yourapp;
-import me.jappie.hatter.HatterActivity;
-public class MainActivity extends HatterActivity {}
+```xml
+<activity
+    android:name="me.jappie.hatter.HatterActivity"
+    android:exported="true"
+    android:launchMode="singleTask">
+    <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+    </intent-filter>
+</activity>
+```
+
+If your app already has a `MainActivity` class, you can replace it with an
+`<activity-alias>` of the same name. Otherwise, users lose the icon on their
+home screen with the update. See `test/android/NotificationManifest.xml`.
+
+The theme must be a Material 3 theme such as
+`Theme.Material3.DayNight.NoActionBar`. Before Android 12, and where the user
+turns system colours off, the app theme's colours apply. Apps that want their
+brand colours there set `colorPrimary` and the other roles in the theme XML.
+
+Some functions need more in your `AndroidManifest.xml`:
+
+| If you use | Permissions | Components |
+|---|---|---|
+| `Hatter.Notification` | `POST_NOTIFICATIONS` | |
+| `RingingCall` | `USE_FULL_SCREEN_INTENT` | `HatterNotifications$Declined` |
+| `setOngoingCall` | | `HatterService`, `HatterNotifications$HungUp` |
+| `setServiceStatus` | `FOREGROUND_SERVICE` and one for each type | `HatterService` |
+| `setRunInBackground` | `RECEIVE_BOOT_COMPLETED` | `HatterService$Boot` |
+| `Hatter.Push` | `WAKE_LOCK` | `queries`, `HatterPush$Receiver`, `HatterPush$RaiseToForeground` |
+| `Hatter.CallAudio` | `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `WAKE_LOCK` | |
+| `setCallTone Ringtone` | `VIBRATE` | |
+| `Hatter.CallVideo` | `CAMERA` | |
+| `openFile`, `capturePicture` | | `HatterFileProvider` |
+
+See `android/AndroidManifest.xml` for the permissions for location, Bluetooth,
+contacts and the network.
+
+`HatterService` keeps your app running in the background. If it is in your
+manifest, `HatterActivity` starts it and asks the user for
+`POST_NOTIFICATIONS`, because Android shows a notification while a service runs.
+`HatterService$Boot` starts it with the phone and after an update of your app,
+unless you turn that off with `setRunInBackground`. We take these from the entry
+of the service:
+
+- `label` is the name of the notification channel.
+- `icon` is the icon of the notification.
+- `description` is the text until you call `setServiceStatus`.
+- `foregroundServiceType` has the types of the service. We only use the types
+  `microphone` and `camera` during calls.
+- The meta-data `channel` is the ID of the notification channel. Never change it,
+  because users would lose their settings for the channel.
+- The meta-data `callIcon` is the icon of the notification during calls.
+
+You can copy the components from here:
+
+```xml
+<!-- Next to <application> -->
+<queries>
+    <intent>
+        <action android:name="org.unifiedpush.android.distributor.REGISTER" />
+    </intent>
+</queries>
+
+<!-- In <application> -->
+<receiver android:name="me.jappie.hatter.HatterNotifications$Declined" android:exported="false" />
+<receiver android:name="me.jappie.hatter.HatterNotifications$HungUp" android:exported="false" />
+<receiver android:name="me.jappie.hatter.HatterPush$Receiver" android:exported="true">
+    <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+        <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+        <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+        <action android:name="org.unifiedpush.android.connector.TEMP_UNAVAILABLE" />
+        <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+    </intent-filter>
+</receiver>
+<service android:name="me.jappie.hatter.HatterPush$RaiseToForeground" android:exported="true">
+    <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.RAISE_TO_FOREGROUND" />
+    </intent-filter>
+</service>
+<service
+    android:name="me.jappie.hatter.HatterService"
+    android:description="@string/staying_connected"
+    android:exported="false"
+    android:foregroundServiceType="remoteMessaging|microphone|camera"
+    android:icon="@drawable/ic_running"
+    android:label="@string/connection">
+    <meta-data android:name="channel" android:value="connection" />
+    <meta-data android:name="callIcon" android:resource="@drawable/ic_call" />
+</service>
+<receiver android:name="me.jappie.hatter.HatterService$Boot" android:exported="false">
+    <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+    </intent-filter>
+</receiver>
+<provider
+    android:name="me.jappie.hatter.HatterFileProvider"
+    android:authorities="com.example.yourapp.files"
+    android:exported="false"
+    android:grantUriPermissions="true">
+    <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/hatter_files" />
+</provider>
 ```
 
 ### How it works under the hood
@@ -289,7 +397,7 @@ let
   lib = import "${hatterSrc}/nix/lib.nix" { inherit sources; };
 
   iosDeps = import "${hatterSrc}/nix/ios-deps.nix" {
-    inherit sources;
+    inherit sources hatterSrc;
     consumerCabalFile = ../your-app.cabal;
   };
 in
@@ -336,15 +444,32 @@ lib.mkSimulatorApp {
 }
 ```
 
+This stages the Xcode project of our demo app. For your own name, icon or
+extensions, write a `project.yml` like the one in `ios/`. These lines give your
+app the settings that Hatter needs:
+
+```yaml
+include: hatter.yml
+targets:
+  YourApp:
+    sources: [Hatter]
+    settings:
+      groups: [hatter]
+```
+
+Copy `Hatter/` and `hatter.yml` from `ios/` next to it. The project also needs
+the `lib/` and `include/` folders of your static library.
+
 ### How it works under the hood
 
 The Swift bridge (`ios/Hatter/HaskellBridge.swift`) calls `hs_init` and
 `haskellRunMain` to boot the GHC RTS and run your Haskell `main`.
-It then sets up all the platform bridges (permissions, camera, location, etc.)
+Your `main` can already use notifications, pushes, pictures and calls.
+After that, it sets up the other platform bridges (permissions, camera, location, etc.)
 and calls `haskellRenderUI` when SwiftUI requests a view update.
 
 The bridging header (`Hatter-Bridging-Header.h`) exposes the C FFI functions
-to Swift. The `project.yml` links against the required system frameworks
+to Swift. `hatter.yml` links against the required system frameworks
 (CoreLocation, CoreBluetooth, AVFoundation, WebKit, etc.).
 
 ## Building for watchOS
@@ -356,7 +481,103 @@ nix-build nix/watchos.nix
 Works the same as iOS — produces a static library for watchOS.
 The `watchos/` directory contains the WatchKit app structure.
 
-## Desktop development
+## Building for browsers
+
+`browser/` runs Hatter apps in a browser. The app is built as
+WebAssembly with GHC's wasm backend, and an Angular host shows its
+widgets as Angular Material components. An app exports its start for
+the page:
+
+```haskell
+foreign export javascript "start" start :: IO ()
+
+start :: IO ()
+start = runBrowser app
+```
+
+To build the demo into `out/` and serve it:
+
+```bash
+cd browser
+nix-shell --run './build.sh hatter-browser-demo out'
+python3 -m http.server -d out
+```
+
+To build the demo and test it in headless Chromium, as CI does:
+
+```bash
+nix-shell browser/shell.nix --run test/browser/test-all.sh
+```
+
+## Building for desktops
+
+`desktop/` runs Hatter apps as desktop programs with Qt Quick, on Linux,
+macOS and Windows. A C++ host (`desktop/host/`) shows the app's widgets
+as Qt Quick items in a window. The app's `Main` is the same as on
+Android, built with `-no-hs-main` against the package `hatter-desktop`.
+The C `main` of that package starts Qt and the app.
+`docs/qt-quick-desktop.md` describes the design.
+
+To build and run the demo on Linux:
+
+```bash
+cd desktop
+nix-shell --run 'cabal run hatter-desktop-demo'
+```
+
+To build the host with its tests and the demo, as CI does on Linux and
+macOS:
+
+```bash
+nix-build nix/ci.nix -A desktop
+```
+
+On Windows, without Nix: GHC 9.14 from ghcup, and Qt 6.10's LLVM-MinGW
+build with Qt Multimedia, its LLVM-MinGW toolchain and Ninja (from Qt's
+installer or aqtinstall), pkg-config, and CMake. The host is built with
+Qt's toolchain, then the demo against it, in a shell where Qt's and the
+toolchain's `bin` folders are on the `PATH`:
+
+```bash
+cmake -G Ninja -S desktop/host -B build/host -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_INSTALL_PREFIX="$PWD/build/prefix"
+cmake --build build/host
+ctest --test-dir build/host
+cmake --install build/host
+export PKG_CONFIG_PATH="$PWD/build/prefix/lib/pkgconfig" PATH="$PWD/build/prefix/bin:$PATH"
+cd desktop
+cabal run --project-file=cabal.project.ghcup hatter-desktop-demo
+```
+
+On macOS the same works without Nix too, with Qt 6.10 for macOS. An app
+shows notifications only from its bundle: the `desktop-macos-app` job in
+`.github/workflows/ci.yaml` makes the demo's, with its
+`desktop/demo/Info.plist` and `macdeployqt`. On Windows an app's notifications
+are toasts under an ID made from its name, which the host registers for
+the user, as Windows asks of a program that isn't installed as a package.
+
+## Running in a terminal
+
+`terminal/` runs Hatter apps in a terminal: the widgets drawn in
+character cells, Tab and the arrow keys to move between what can be
+tapped or typed in, Enter to tap, Alt-Enter to hold, Esc for Back and
+Ctrl-Q to quit. The app keeps its files, its database key and a log
+of what happened in `$XDG_DATA_HOME/<name>/`:
+
+```haskell
+main :: IO ()
+main = runTerminal (terminalConfig "myapp") makeApp
+```
+
+To run its tests, and to start the demo in `terminal/demo`:
+
+```bash
+cd terminal
+nix-shell --run 'cabal test'
+nix-shell --run 'cabal run hatter-terminal-demo'
+```
+
+## Native development
 
 For fast iteration, build and test natively:
 
@@ -366,7 +587,7 @@ cabal build all
 cabal test all
 ```
 
-The desktop build uses stub C bridges that simulate platform responses
+The native build uses stub C bridges that simulate platform responses
 (e.g. permissions always granted, location returns fixed coordinates).
 This lets you develop and test your app logic without a device.
 
@@ -377,10 +598,42 @@ It is not supposed to be a difficult to understand project.
 In fact, it is supposed to be kinda boring!
 Every platform feature follows the same shape:
 a Haskell state record, a C dispatcher with loud stubs,
-a platform implementation per OS, a foreign export,
+a platform implementation per OS, an answer in `cbits/absent.c`
+for platforms that lack the feature, a foreign export in `Hatter.Entry`,
 and a demo app with an integration test poking it.
 So: copy the pattern, newtype the primitives,
 and if a change feels clever, it is probably wrong for this repo.
+
+If a bridge has more than two functions, use a struct for them.
+Then one more function is only a line or two in each layer.
+For example, this cancels a notification on Android:
+
+```c
+/* include/NotificationBridge.h: a member of the struct */
+void (*cancel)(const char *key);
+
+/* cbits/notification_bridge.c: call the platform, or log a line in tests */
+void notification_cancel(const char *key) { CALL_PLATFORM_OR_LOG(cancel, (key), "cancel %s", key); }
+
+/* cbits/notification_bridge_android.c: call HatterNotifications.cancel(context, key) */
+static void cancel(const char *key) { CALL_JAVA(g_class, "cancel", java_context(), java_text(key)); }
+```
+
+Each platform registers a struct with its functions.
+If a platform leaves one out, calls to it do nothing.
+If Java has no method with this name and these types,
+the log says `Java exception thrown`.
+`test/android/notification.sh` calls all functions of
+`Hatter.Notification` and fails if it finds that.
+
+We only write the numbers of the UI bridge in `include/UIBridge.h`.
+The builds copy them to Java and TypeScript,
+and a test compares them with the constructors in Haskell.
+
+`Hatter.LayoutCases` has the layout rules for columns, rows and stacks.
+The tests of the platforms use these examples.
+Qt and browsers read them from `desktop/host/layout.json`,
+and the test suite `render` updates that file.
 
 Always make sure to include tests.
 If we deal with platform integration or add native code
