@@ -1,0 +1,47 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# These only compile for Android. Apps get them through defs.bzl.
+cc_library(
+    name = "bridges",
+    srcs = [
+        "//third_party/hatter:android_srcs",
+        "//third_party/hatter:cbits/jni_helpers.h",
+    ],
+    copts = ["-w"],
+    # The headers of the Haskell runtime have no module map.
+    features = ["-layering_check"],
+    linkopts = [
+        "-landroid",
+        "-ljnigraphics",
+        "-llog",
+    ],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//third_party/haskell:rts",
+        "//third_party/hatter:hatter_hdrs",
+    ],
+    # Java calls most of these functions.
+    alwayslink = True,
+)
+
+# For hatter_android_apk and Nix builds.
+exports_files([
+    "build-code.sh",
+    "exports.map",
+    "package.sh",
+    "res/xml/hatter_files.xml",
+])
+
+genrule(
+    name = "ui_bridge_java",
+    srcs = ["//third_party/hatter:numbers"],
+    outs = ["UIBridge.java"],
+    cmd = 'for f in $(locations //third_party/hatter:numbers); do case "$$f" in */numbers.sh) sh "$$f" java > $@ ;; esac; done',
+)
+
+filegroup(
+    name = "java_srcs",
+    srcs = glob(["java/**/*.java"]) + [":ui_bridge_java"],
+    visibility = ["//visibility:public"],
+)

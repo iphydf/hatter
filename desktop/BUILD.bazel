@@ -1,0 +1,177 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_haskell//haskell:defs.bzl", "haskell_library")
+load("@rules_qt//:qt.bzl", "qt_cc_library", "qt_cc_test", "qt_resource_via_qrc")
+
+licenses(["notice"])
+
+QML_FILES = [
+    "host/qml/FieldParts.qml",
+    "host/qml/HatterArea.qml",
+    "host/qml/HatterBackground.qml",
+    "host/qml/HatterBadge.qml",
+    "host/qml/HatterButton.qml",
+    "host/qml/HatterCamera.qml",
+    "host/qml/HatterDialog.qml",
+    "host/qml/HatterField.qml",
+    "host/qml/HatterFlickable.qml",
+    "host/qml/HatterImage.qml",
+    "host/qml/HatterList.qml",
+    "host/qml/HatterPopup.qml",
+    "host/qml/HatterSheet.qml",
+    "host/qml/HatterSwitch.qml",
+    "host/qml/HatterText.qml",
+    "host/qml/HatterWindow.qml",
+    "host/qml/NoRipple.qml",
+    "host/qml/NoShadow.qml",
+]
+
+genrule(
+    name = "hatter_qml_qrc",
+    srcs = QML_FILES,
+    outs = ["host/hatter_qml.qrc"],
+    cmd = """
+{
+  echo '<RCC><qresource prefix="/Hatter/Qt">'
+  for f in $(SRCS); do
+    base=$$(basename "$$f")
+    rel=$$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$$f" "$(@D)")
+    echo "  <file alias=\\"qml/$$base\\">$$rel</file>"
+  done
+  echo '</qresource></RCC>'
+} > $@
+""",
+    tags = ["qt"],
+)
+
+qt_resource_via_qrc(
+    name = "hatter_qml_res",
+    files = QML_FILES,
+    qrc_file = ":hatter_qml_qrc",
+    resource_name = "hatter_qml",
+    tags = ["qt"],
+)
+
+qt_cc_library(
+    name = "hatter_qt_host",
+    srcs = [
+        ":hatter_qml_res_gen",
+        "host/calls.cpp",
+        "host/database_key.cpp",
+        "host/files.cpp",
+        "host/host.cpp",
+        "host/http.cpp",
+        "host/icons.cpp",
+        "host/node.cpp",
+        "host/notifications.cpp",
+        "host/notifications_dbus.cpp",
+        "host/pictures.cpp",
+        "host/popups.cpp",
+        "host/rows.cpp",
+    ],
+    hdrs = [
+        "host/node.h",
+        "host/rows.h",
+    ],
+    copts = [
+        "-std=c++17",
+        "-w",
+    ],
+    defines = ["HATTER_QT_QRC"],
+    includes = ["host"],
+    moc_srcs = [
+        "host/notifications_dbus.cpp",
+        "host/popups.cpp",
+    ],
+    normal_hdrs = [
+        "host/hatter_qt.h",
+        "host/host.h",
+        "host/notifications.h",
+        "host/platform.h",
+    ],
+    tags = [
+        "no-cross",
+        "qt",
+    ],
+    deps = [
+        "//third_party/hatter:hatter_hdrs",
+        "@gl",
+        "@rules_qt//:qt_core",
+        "@rules_qt//:qt_dbus",
+        "@rules_qt//:qt_gui",
+        "@rules_qt//:qt_multimedia",
+        "@rules_qt//:qt_network",
+        "@rules_qt//:qt_qml",
+        "@rules_qt//:qt_quick",
+        "@rules_qt//:qt_quick_controls2",
+        "@rules_qt//:qt_svg",
+        "@rules_qt//:qt_widgets",
+    ],
+)
+
+cc_library(
+    name = "desktop_cbits",
+    srcs = ["cbits/qt_main.c"],
+    copts = [
+        "-D_POSIX_C_SOURCE=200809L",
+        "-w",
+    ],
+    features = ["-layering_check"],
+    tags = [
+        "no-cross",
+        "qt",
+    ],
+    deps = [
+        ":hatter_qt_host",
+        "//third_party/haskell:rts",
+        "//third_party/hatter:hatter_cbits",
+    ],
+)
+
+haskell_library(
+    name = "hatter-desktop",
+    srcs = glob(["src/**/*.hs"]),
+    ghcopts = ["-j4"],
+    linkstatic = True,
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+        "qt",
+    ],
+    version = "0.1.0",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":desktop_cbits",
+        "//third_party/haskell:base",
+        "//third_party/hatter",
+    ],
+)
+
+qt_cc_test(
+    name = "hatter_qt_host_test",
+    size = "medium",
+    srcs = ["host/test.cpp"],
+    copts = [
+        "-std=c++17",
+        "-w",
+    ],
+    data = ["host/layout.json"],
+    env = {
+        "QT_QPA_PLATFORM": "offscreen",
+    },
+    tags = [
+        "no-cross",
+        "qt",
+    ],
+    deps = [
+        ":hatter_qt_host",
+        "//third_party/hatter:hatter_hdrs",
+        "@rules_qt//:qt_core",
+        "@rules_qt//:qt_dbus",
+        "@rules_qt//:qt_gui",
+        "@rules_qt//:qt_network",
+        "@rules_qt//:qt_qml",
+        "@rules_qt//:qt_quick",
+        "@rules_qt//:qt_test",
+    ],
+)

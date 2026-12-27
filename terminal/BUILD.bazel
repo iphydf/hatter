@@ -1,0 +1,53 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_haskell//haskell:defs.bzl", "haskell_library")
+
+licenses(["notice"])
+
+cc_library(
+    name = "terminal_cbits",
+    srcs = ["cbits/terminal_bridge.c"],
+    copts = ["-w"],
+    tags = ["no-cross"],
+    deps = [
+        "//third_party/hatter:hatter_cbits",
+        "//third_party/hatter:hatter_hdrs",
+    ],
+)
+
+haskell_library(
+    name = "hatter-terminal",
+    srcs = glob(["src/**/*.hs"]),
+    ghcopts = ["-j4"],
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    version = "0.1.0",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":terminal_cbits",
+        "//third_party/hatter",
+        "//third_party/haskell:JuicyPixels",
+        "//third_party/haskell:base",
+        "//third_party/haskell:base64-bytestring",
+        "//third_party/haskell:binary",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:case-insensitive",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:directory",
+        "//third_party/haskell:filepath",
+        "//third_party/haskell:http-client",
+        "//third_party/haskell:http-client-tls",
+        "//third_party/haskell:http-types",
+        "//third_party/haskell:mtl",
+        "//third_party/haskell:process",
+        "//third_party/haskell:text",
+        "//third_party/haskell:time",
+        "//third_party/haskell:unix",
+        "//third_party/haskell:vector",
+        "//third_party/haskell:vty",
+        "//third_party/haskell:vty-unix",
+        "//third_party/haskell:zlib",
+    ],
+)

@@ -1,0 +1,131 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_haskell//haskell:defs.bzl", "haskell_library")
+
+licenses(["notice"])
+
+cc_library(
+    name = "hatter_hdrs",
+    hdrs = glob(["include/*.h"]),
+    includes = ["include"],
+    tags = ["no-cross"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "hatter_cbits",
+    srcs = [
+        "cbits/absent.c",
+        "cbits/android_stubs.c",
+        "cbits/animation_bridge.c",
+        "cbits/auth_session_bridge.c",
+        "cbits/ble_bridge.c",
+        "cbits/bottom_sheet_bridge.c",
+        "cbits/bridge.h",
+        "cbits/call_audio_bridge.c",
+        "cbits/call_video_bridge.c",
+        "cbits/camera_bridge.c",
+        "cbits/database_key.c",
+        "cbits/device_info.c",
+        "cbits/dialog_bridge.c",
+        "cbits/files_dir.c",
+        "cbits/http_bridge.c",
+        "cbits/jni_helpers.h",
+        "cbits/locale.c",
+        "cbits/location_bridge.c",
+        "cbits/network_status_bridge.c",
+        "cbits/notification_bridge.c",
+        "cbits/permission_bridge.c",
+        "cbits/picture_bridge.c",
+        "cbits/platform_log.c",
+        "cbits/platform_sign_in_bridge.c",
+        "cbits/push_bridge.c",
+        "cbits/redraw_bridge.c",
+        "cbits/secure_storage_bridge.c",
+        "cbits/ui_bridge.c",
+    ],
+    copts = [
+        "-D_POSIX_C_SOURCE=200809L",
+        "-w",
+    ],
+    tags = ["no-cross"],
+    visibility = ["//visibility:public"],
+    deps = [":hatter_hdrs"],
+)
+
+# For apps on Android.
+filegroup(
+    name = "android_srcs",
+    srcs = glob(["cbits/*_android.c"]) + [
+        "cbits/jni_helpers.c",
+        "cbits/numa_stubs.c",
+        "cbits/run_main.c",
+    ],
+    visibility = ["//third_party/hatter/android:__pkg__"],
+)
+
+filegroup(
+    name = "android_start_srcs",
+    srcs = [
+        "cbits/jni_bridge.c",
+        "cbits/jni_helpers.h",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "numbers",
+    srcs = [
+        "include/UIBridge.h",
+        "include/numbers.sh",
+    ],
+    visibility = ["//third_party/hatter/android:__pkg__"],
+)
+
+exports_files(["cbits/jni_helpers.h"])
+
+haskell_library(
+    name = "hatter",
+    srcs = glob(["src/**/*.hs"]),
+    ghcopts = [
+        "-j4",
+        "-XEmptyCase",
+        "-XFlexibleContexts",
+        "-XFlexibleInstances",
+        "-XInstanceSigs",
+        "-XMultiParamTypeClasses",
+        "-XLambdaCase",
+        "-XMultiWayIf",
+        "-XNamedFieldPuns",
+        "-XTupleSections",
+        "-XDeriveFoldable",
+        "-XDeriveFunctor",
+        "-XDeriveGeneric",
+        "-XDeriveLift",
+        "-XDeriveTraversable",
+        "-XDerivingStrategies",
+        "-XGeneralizedNewtypeDeriving",
+        "-XStandaloneDeriving",
+        "-XOverloadedStrings",
+        "-XTypeApplications",
+        "-XNumericUnderscores",
+        "-XImportQualifiedPost",
+    ],
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    version = "0.3.0",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":hatter_cbits",
+        "//third_party/haskell:base",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:text",
+        "//third_party/haskell:time",
+        "//third_party/haskell:transformers",
+        "//third_party/haskell:unwitch",
+        "//third_party/haskell:uuid-types",
+    ],
+)
