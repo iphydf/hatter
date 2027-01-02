@@ -45,13 +45,20 @@ void hatter_hs_init(const char *rts_opts)
 /* GHC's Z-encoded symbol for :Main.main (the program's main closure) */
 extern StgClosure ZCMain_main_closure;
 
+static void *g_context = NULL;
+
 void* haskellRunMain(void)
 {
     Capability *cap = rts_lock();
     HaskellObj result;
     rts_evalIO(&cap, &ZCMain_main_closure, &result);
     rts_checkSchedStatus("haskellRunMain", cap);
-    void *ctx = rts_getPtr(result);
+    g_context = rts_getPtr(result);
     rts_unlock(cap);
-    return ctx;
+    return g_context;
+}
+
+void *hatter_context(void)
+{
+    return g_context;
 }

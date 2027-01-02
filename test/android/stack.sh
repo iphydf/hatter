@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android stack test: install stack APK, assert Stack (FrameLayout) renders, tap overlay button.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, STACK_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

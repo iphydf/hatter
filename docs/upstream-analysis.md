@@ -214,7 +214,7 @@ crash under QEMU, with both working and crashing binaries attached.
 
 ### 11. Native ELF `libdl.a`
 
-**Our workaround**: Custom `libdl.a` with `dlsym` that walks `.dynsym`.
+**Our workaround**: Custom `libdl.a` with `dlsym` that walks `.symtab`.
 
 **Why not upstream**: NDK intentionally ships `libdl.a` as stubs because
 Android apps should use the dynamic linker. Our use case (statically linked

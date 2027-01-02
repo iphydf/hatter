@@ -2,7 +2,7 @@
 # Android animation test: install animation APK, launch app,
 # verify the animation bridge fires callbacks and padding changes.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, ANIMATION_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -20,12 +20,15 @@ wait_for_logcat "setHandler" 30 || true
 # Tap Toggle Padding button to trigger animation
 tap_button "Toggle Padding" || { echo "WARNING: could not tap Toggle Padding"; }
 wait_for_logcat "Toggled padding" 15 || true
+# Only the animation to 50 sets a padding above the first 10 and below 50.
+MOVING='setNumProp.*padding=\(1[1-9]\|[2-4][0-9]\)\.'
+wait_for_logcat "$MOVING" 15 || true
 
 # Dump logcat to check for animation callbacks
 LOGCAT_FILE="$WORK_DIR/animation_logcat.txt"
 "$ADB" -s "$EMULATOR_SERIAL" logcat -d '*:I' > "$LOGCAT_FILE" 2>&1 || true
 assert_logcat "$LOGCAT_FILE" "Toggled padding" "Padding toggled"
-assert_logcat "$LOGCAT_FILE" "setNumProp.*padding\|setRoot" "Animation rendered"
+assert_logcat "$LOGCAT_FILE" "$MOVING" "Animation rendered"
 
 # Verify no crash
 LOGCAT_ERR="$WORK_DIR/animation_logcat_err.txt"

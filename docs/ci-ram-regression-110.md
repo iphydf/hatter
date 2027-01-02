@@ -70,7 +70,7 @@ The GHC boot packages include large libraries like `base`, `containers`, `bytest
 ### The OOM cascade
 
 1. The bloated `.so` is loaded into the Android emulator via the APK
-2. The emulator has 4096 MB RAM (configured in `emulator-all.nix`)
+2. The emulator has 4096 MB RAM (configured in `emulator.nix`)
 3. The oversized library consumes much more memory at load time
 4. The Haskell RTS requests additional heap for normal operation
 5. Android's low memory killer terminates the app
@@ -112,7 +112,7 @@ This way the linker only pulls in symbols that are actually referenced, keeping 
 
 Two layers of protection:
 
-**CI test suite (hard fail):** `nix/emulator-all.nix` checks the `.so` size of every test app before booting the emulator. If any `.so` exceeds 120 MB, the test fails immediately with a clear diagnostic. The counter app `.so` is ~80 MB, so 120 MB catches bloat early while leaving room for legitimate growth from new features.
+**CI test suite (hard fail):** `nix/emulator.nix` checks the `.so` size of every test app before booting the emulator. If any `.so` exceeds 120 MB, the test fails immediately with a clear diagnostic. The counter app `.so` is ~80 MB, so 120 MB catches bloat early while leaving room for legitimate growth from new features.
 
 ```
 OK    hatter-android .so is 79 MB

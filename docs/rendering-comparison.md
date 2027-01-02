@@ -402,7 +402,7 @@ hatter uses direct FFI exports, which is conceptually similar to JSI but lower-l
 
 Flutter's layout is simpler (single-pass, O(n)) but less familiar to web developers. Yoga implements a more complex multi-pass algorithm to match CSS flexbox semantics.
 
-For hatter, layout is currently handled by the platform (iOS Auto Layout, Android LayoutParams). If hatter ever needs its own layout engine, Flutter's constraint propagation model is simpler to implement than full flexbox.
+For hatter, layout is handled by the platform on Android (LayoutParams) and in browsers (CSS). iOS and Qt share a small layout engine with Android's rules (`include/HatterLayout.h`), which propagates constraints like Flutter.
 
 ### 3.4 Tree Reconciliation
 

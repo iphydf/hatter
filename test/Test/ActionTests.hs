@@ -8,21 +8,29 @@ module Test.ActionTests
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
+import Control.Exception (ErrorCall, displayException, evaluate, try)
+import Control.Monad (forM, when)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int32)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, nub, sort)
+import Data.Map.Strict qualified as Map
 import Hatter
   ( Action(..)
   , OnChange(..)
   , createAction
   , createOnChange
+  , createPerKey
   , newActionState
   , runActionM
   )
+import Hatter.Action (liftIO)
+import Hatter.Animation (AnimationState(..))
 import Hatter.Widget
   ( defaultStyle
-  , ButtonConfig(..)
   , InputType(..)
+  , LayoutItem
   , LayoutSettings(..)
   , TextConfig(..)
   , TextInputConfig(..)
@@ -31,16 +39,21 @@ import Hatter.Widget
   , column
   , item
   , keyedItem
+  , lazyColumn
+  , linearAnimation
+  , scrollColumn
   , text
+  , button
   )
 import Hatter.Render
   ( RenderState(..)
   , RenderedNode(..)
   , renderWidget
-  , dispatchEvent
-  , dispatchTextEvent
+  , bindLazyRow
+  , lazyItemKey
+  , lazyItemShape
   )
-import Test.Helpers (withActions, captureStderr)
+import Test.Helpers (callsFor, captureStderr, withActions)
 
 -- | Tests for Action/OnChange handle equality and creation.
 actionTests :: TestTree
@@ -70,10 +83,32 @@ actionTests = testGroup "Action"
       assertBool "action and onChange should have different IDs"
         (actionId actionHandle /= onChangeId changeHandle)
 
-  , testCase "same Action handle equals itself" $ do
+  , testCase "a key always has the same handle, created when something needs it" $ do
       actionState <- newActionState
-      handle <- runActionM actionState $ createAction (pure ())
-      handle @?= handle
+      created <- newIORef []
+      handle <- runActionM actionState $ createPerKey (\key -> liftIO (modifyIORef' created (key :)) >> createAction (pure ()))
+      let shown = map handle "abca"
+      readIORef created >>= (@?= [])
+      take 1 shown @?= drop 3 shown
+      length (nub (map actionId shown)) @?= 3
+      sort <$> readIORef created >>= (@?= "abc")
+
+  , testCase "two threads that need the same key at once get the same handle" $ do
+      actionState <- newActionState
+      waiting <- newIORef (0 :: Int)
+      both <- newEmptyMVar
+      -- Each thread waits here until the other one has asked for the key, too.
+      let meeting = do
+            before <- atomicModifyIORef' waiting (\n -> (n + 1, n))
+            when (before == 1) $ putMVar both ()
+            readMVar both
+      handle <- runActionM actionState $ createPerKey (\_ -> liftIO meeting >> createAction (pure ()))
+      answers <- forM "aa" $ \key -> do
+        answer <- newEmptyMVar
+        answer <$ forkIO (evaluate (handle key) >>= putMVar answer)
+      handles <- mapM takeMVar answers
+      readIORef waiting >>= (@?= 2)
+      length (nub (map actionId handles)) @?= 1
   ]
 
 -- | Tests for Widget Eq instance (enabled by opaque handles).
@@ -82,8 +117,8 @@ widgetEqTests = testGroup "WidgetEq"
   [ testCase "same widget with same handle is equal" $ do
       actionState <- newActionState
       handle <- runActionM actionState $ createAction (pure ())
-      let widgetA = Button ButtonConfig { bcLabel = "tap", bcAction = handle, bcFontConfig = Nothing, bcTextColor = Nothing }
-          widgetB = Button ButtonConfig { bcLabel = "tap", bcAction = handle, bcFontConfig = Nothing, bcTextColor = Nothing }
+      let widgetA = button "tap" handle
+          widgetB = button "tap" handle
       widgetA @?= widgetB
 
   , testCase "same widget with different handles is not equal" $ do
@@ -92,8 +127,8 @@ widgetEqTests = testGroup "WidgetEq"
         hA <- createAction (pure ())
         hB <- createAction (pure ())
         pure (hA, hB)
-      let widgetA = Button ButtonConfig { bcLabel = "tap", bcAction = handleA, bcFontConfig = Nothing, bcTextColor = Nothing }
-          widgetB = Button ButtonConfig { bcLabel = "tap", bcAction = handleB, bcFontConfig = Nothing, bcTextColor = Nothing }
+      let widgetA = button "tap" handleA
+          widgetB = button "tap" handleB
       assertBool "different handles means different widgets" (widgetA /= widgetB)
 
   , testCase "Text widgets with same content are equal" $ do
@@ -118,378 +153,178 @@ widgetEqTests = testGroup "WidgetEq"
 -- Incremental rendering tests
 -- ---------------------------------------------------------------------------
 
--- | Helper to extract the rendered node ID from a RenderedNode.
-nodeIdOf :: RenderedNode -> Int32
-nodeIdOf (RenderedLeaf _ nodeId)         = nodeId
-nodeIdOf (RenderedContainer _ nodeId _)  = nodeId
-nodeIdOf (RenderedStyled _ _ child)      = nodeIdOf child
-nodeIdOf (RenderedAnimated _ child)      = nodeIdOf child
+-- | Render a column, and get the native nodes of the children.
+nodesOf :: RenderState -> [LayoutItem] -> IO [Int32]
+nodesOf rs children = do
+  renderWidget rs (Column (LayoutSettings children False))
+  map (renderedNodeId . snd) . foldMap renderedChildren <$> readIORef (rsRenderedTree rs)
 
--- | Helper to extract children from a RenderedContainer.
-childrenOf :: RenderedNode -> [RenderedNode]
-childrenOf (RenderedContainer _ _ keyedChildren) = map snd keyedChildren
-childrenOf (RenderedLeaf _ _)                    = []
-childrenOf (RenderedStyled _ _ _)                = []
-childrenOf (RenderedAnimated _ _)                = []
+field :: TextInputConfig
+field = TextInputConfig
+  { tiInputType = InputText, tiLabel = "", tiHint = "", tiValue = "", tiOnChange = OnChange 1
+  , tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
 
 incrementalRenderTests :: TestTree
 incrementalRenderTests = testGroup "Incremental rendering"
-  [ testGroup "Node reuse"
-      [ testCase "identical re-render retains same node ID" $ do
-          ((), rs) <- withActions (pure ())
-          let widget = Text TextConfig { tcLabel = "static", tcFontConfig = Nothing, tcTextColor = Nothing }
-          renderWidget rs widget
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          renderWidget rs widget
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          nodeId1 @?= nodeId2
+  [ testCase "a node stays when only the fields of its widget change" $ do
+      ((), rs) <- withActions (pure ())
+      writeIORef (ansLoopActive (rsAnimationState rs)) True
+      let nodeOf widget = renderWidget rs widget >> rootOf rs
+          padded = Styled defaultStyle { wsPadding = Just 10 }
+          moving distance = Animated (linearAnimation 1 defaultStyle defaultStyle { wsTranslateX = Just distance })
+      stayed <- forM
+        [ (text "a", text "a")
+        , (text "a", text "b")
+        , (button "a" (Action 1), button "a" (Action 2))
+        , (TextInput field, TextInput field { tiValue = "80" })
+        , (TextInput field, TextInput field { tiHint = "weight" })
+        , (padded (text "a"), padded (text "b"))
+        , (moving 1 (text "a"), moving 2 (text "a"))
+        , (moving 1 (column [text "a"]), moving 1 (column [text "b"]))
+        , (text "a", button "a" (Action 1))
+        , (column [text "a"], scrollColumn [text "a"])
+        ] $ \(old, new) -> (==) <$> nodeOf old <*> nodeOf new
+      stayed @?= replicate 8 True <> [False, False]
 
-      , testCase "single child change updates in-place, preserving node IDs" $ do
-          ((), rs) <- withActions (pure ())
-          let widget1 = column
-                [ Text TextConfig { tcLabel = "stable", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Text TextConfig { tcLabel = "will change", tcFontConfig = Nothing, tcTextColor = Nothing }
-                ]
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          (child0Id1, child1Id1) <- case tree1 of
-            Just node -> case childrenOf node of
-              [c0, c1] -> pure (nodeIdOf c0, nodeIdOf c1)
-              _        -> assertFailure "expected 2 children" >> pure (-1, -1)
-            Nothing -> assertFailure "expected rendered tree" >> pure (-1, -1)
-          let widget2 = column
-                [ Text TextConfig { tcLabel = "stable", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Text TextConfig { tcLabel = "changed!", tcFontConfig = Nothing, tcTextColor = Nothing }
-                ]
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          (child0Id2, child1Id2) <- case tree2 of
-            Just node -> case childrenOf node of
-              [c0, c1] -> pure (nodeIdOf c0, nodeIdOf c1)
-              _        -> assertFailure "expected 2 children" >> pure (-1, -1)
-            Nothing -> assertFailure "expected rendered tree" >> pure (-1, -1)
-          -- Both children keep same node IDs (in-place diff via setStrProp)
-          child0Id1 @?= child0Id2
-          child1Id1 @?= child1Id2
+  , testCase "children keep their nodes when others come, go or move" $ do
+      ((), rs) <- withActions (pure ())
+      let keyed = map (\key -> keyedItem key (text "x"))
+      [a, b] <- nodesOf rs (keyed [1, 2])
+      added <- nodesOf rs (keyed [1, 2, 3])
+      take 2 added @?= [a, b]
+      length added @?= 3
+      nodesOf rs (keyed [2, 1]) >>= (@?= [b, a])
+      -- We match children without keys by position.
+      before <- nodesOf rs (map (item . text) ["x", "y"])
+      nodesOf rs (map (item . text) ["x", "z"]) >>= (@?= before)
 
-      , testCase "callback-only handle change updates in-place" $ do
-          ref <- newIORef ("none" :: String)
-          ((handle1, handle2), rs) <- withActions $ do
-            h1 <- createAction (writeIORef ref "action1")
-            h2 <- createAction (writeIORef ref "action2")
-            pure (h1, h2)
-          -- Render button with handle1
-          let widget1 = Button ButtonConfig
-                { bcLabel = "same label", bcAction = handle1, bcFontConfig = Nothing, bcTextColor = Nothing }
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          -- Render same label but with handle2 (different Eq)
-          let widget2 = Button ButtonConfig
-                { bcLabel = "same label", bcAction = handle2, bcFontConfig = Nothing, bcTextColor = Nothing }
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          -- In-place diff: same native node, handler updated via setHandler
-          nodeId1 @?= nodeId2
-          -- Dispatch handle2 — should fire action2
-          dispatchEvent rs (actionId handle2)
-          result <- readIORef ref
-          result @?= "action2"
+  , testCase "a text field keeps its view while widgets come and go around it" $ do
+      ((), rs) <- withActions (pure ())
+      writeIORef (ansLoopActive (rsAnimationState rs)) True
+      let spaced = Styled defaultStyle { wsMargin = Just 8 }
+          moving = Animated (linearAnimation 1 defaultStyle defaultStyle { wsTranslateX = Just 8 })
+          nodeAfter around = renderWidget rs (around (TextInput field)) >> rootOf rs
+      first <- nodeAfter id
+      nodes <- mapM nodeAfter [spaced, id, moving, spaced . moving, spaced, Tappable (Action 1), Labelled "name" . Tappable (Action 1) . spaced]
+      nodes @?= map (const first) nodes
 
-      , testCase "same handle reuses node" $ do
-          ref <- newIORef ("none" :: String)
-          (handle, rs) <- withActions $
-            createAction (writeIORef ref "fired")
-          -- Render button with handle
-          let widget1 = Button ButtonConfig
-                { bcLabel = "same label", bcAction = handle, bcFontConfig = Nothing, bcTextColor = Nothing }
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          -- Re-render identical widget
-          renderWidget rs widget1
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          -- Same handle, same label → reused node
-          nodeId1 @?= nodeId2
-          -- Dispatch still works
-          dispatchEvent rs (actionId handle)
-          result <- readIORef ref
-          result @?= "fired"
+  , testCase "a button gets a new view when its padding goes, because it has another one by default" $ do
+      ((), rs) <- withActions (pure ())
+      writeIORef (ansLoopActive (rsAnimationState rs)) True
+      let padded = defaultStyle { wsPadding = Just 8 }
+          -- The left and right keep the default padding.
+          high = defaultStyle { wsPaddingY = Just 8 }
+          nodeAfter around = renderWidget rs (around (button "go" (Action 1))) >> rootOf rs
+          stays (old, new) = (==) <$> nodeAfter old <*> nodeAfter new
+      mapM stays
+        [ (Styled padded, id), (Animated (linearAnimation 1 padded defaultStyle), id), (Styled padded, Styled high)
+        , (Styled high, Styled padded), (Styled defaultStyle { wsMargin = Just 8 }, id) ]
+        >>= (@?= [False, False, False, True, True])
 
-      , testCase "adding a child to container" $ do
-          ((), rs) <- withActions (pure ())
-          let widget1 = column
-                [ Text TextConfig { tcLabel = "first", tcFontConfig = Nothing, tcTextColor = Nothing } ]
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          existingChildId <- case tree1 of
-            Just node -> case childrenOf node of
-              [c0] -> pure (nodeIdOf c0)
-              _    -> assertFailure "expected 1 child" >> pure (-1)
-            Nothing -> assertFailure "expected rendered tree" >> pure (-1)
-          let widget2 = column
-                [ Text TextConfig { tcLabel = "first", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Text TextConfig { tcLabel = "second", tcFontConfig = Nothing, tcTextColor = Nothing }
-                ]
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          case tree2 of
-            Just node -> case childrenOf node of
-              [c0, c1] -> do
-                -- First child retained
-                nodeIdOf c0 @?= existingChildId
-                -- Second child is new (different ID)
-                assertBool "new child should have different ID"
-                  (nodeIdOf c1 /= existingChildId)
-              _ -> assertFailure "expected 2 children"
-            Nothing -> assertFailure "expected rendered tree"
+  , testCase "the outer one of two actions stays, also when the inner one changes" $ do
+      ((), rs) <- withActions (pure ())
+      let tapped inner = do
+            ((), out) <- captureStderr (renderWidget rs (Tappable (Action 1) (button "go" (Action inner))))
+            node <- rootOf rs
+            pure [last (words call) | call <- callsFor node out, "setHandler" `isInfixOf` call]
+      mapM tapped [2, 3] >>= (@?= [["callback=1)"], []])
 
-      , testCase "removing a child from container" $ do
-          ((), rs) <- withActions (pure ())
-          let widget1 = column
-                [ Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , Text TextConfig { tcLabel = "b", tcFontConfig = Nothing, tcTextColor = Nothing }
-                ]
-          renderWidget rs widget1
-          let widget2 = column
-                [ Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing } ]
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let children2 = childrenOf (maybe (error "no tree") id tree2)
-          length children2 @?= 1
+  , testCase "inserting child at position 0 preserves keyed TextInput (issue #186)" $ do
+      ((), rs) <- withActions (pure ())
+      let keyed = [keyedItem 10 (TextInput field), keyedItem 20 (button "toggle" (Action 1))]
+      nodes <- nodesOf rs keyed
+      withBanner <- nodesOf rs (item (text "Banner") : keyed)
+      drop 1 withBanner @?= nodes
 
-      , testCase "root type change triggers new root node" $ do
-          (handle, rs) <- withActions $
-            createAction (pure ())
-          let widget1 = Text TextConfig { tcLabel = "text", tcFontConfig = Nothing, tcTextColor = Nothing }
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          let widget2 = Button ButtonConfig
-                { bcLabel = "button", bcAction = handle, bcFontConfig = Nothing, bcTextColor = Nothing }
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          assertBool "different widget type should produce new node ID"
-            (nodeId1 /= nodeId2)
+  , testCase "a text field stays in place while its neighbours come and go" $ do
+      ((), rs) <- withActions (pure ())
+      let send = button "Send" (Action 1)
+          -- Get the field's node and check if the platform moves it.
+          fieldBetween before after = do
+            (nodes, out) <- captureStderr (nodesOf rs (map item (before <> [TextInput field] <> after)))
+            let node = nodes !! length before
+            pure (node, or [("child=" <> show node <> end) `isInfixOf` out | end <- [",", ")"]])
+      (first, _) <- fieldBetween [] [send]
+      others <- mapM (uncurry fieldBetween)
+        [ ([text "+"], [send]), ([text "+"], [column [], text "a"]), ([], [column [], text "a"])
+        -- Insert a text before the field and change the button after it.
+        , ([text "+"], [column [], send]) ]
+      others @?= map (const (first, False)) others
 
-      , testCase "styled unchanged keeps same node ID" $ do
-          ((), rs) <- withActions (pure ())
-          let style = defaultStyle { wsPadding = Just 10.0 }
-              widget = Styled style (Text TextConfig { tcLabel = "styled", tcFontConfig = Nothing, tcTextColor = Nothing })
-          renderWidget rs widget
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          renderWidget rs widget
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          nodeId1 @?= nodeId2
+  , testCase "a lazy column renders its items into the rows asked for" $ do
+      ((), rs) <- withActions (pure ())
+      renderWidget rs (lazyColumn (map (item . text) ["A", "B", "C"]))
+      listId <- rootOf rs
+      row <- bindLazyRow rs listId 0 0
+      assertBool "a new row" (row /= 0)
+      bindLazyRow rs listId row 2 >>= (@?= row)
+      bindLazyRow rs listId row 3 >>= (@?= 0)
+      bindLazyRow rs (listId + 1000) 0 0 >>= (@?= 0)
+      renderWidget rs (text "D")
+      bindLazyRow rs listId row 0 >>= (@?= 0)
 
-      , testCase "styled child change updates in-place" $ do
-          ((), rs) <- withActions (pure ())
-          let style = defaultStyle { wsPadding = Just 10.0 }
-              widget1 = Styled style (Text TextConfig { tcLabel = "before", tcFontConfig = Nothing, tcTextColor = Nothing })
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          let widget2 = Styled style (Text TextConfig { tcLabel = "after", tcFontConfig = Nothing, tcTextColor = Nothing })
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          -- In-place Text diff: same node, label updated via setStrProp
-          nodeId1 @?= nodeId2
+  , testCase "a lazy column has no rows after an exception until the next render" $ do
+      ((), rs) <- withActions (pure ())
+      let list = lazyColumn . map (item . text)
+      renderWidget rs (list ["A", "B"])
+      listId <- rootOf rs
+      rows <- mapM (bindLazyRow rs listId 0) [0, 1]
+      failed <- try (renderWidget rs (list [error "broken", "B"]))
+      either (\e -> displayException (e :: ErrorCall)) (const "") failed @?= "broken"
+      mapM (\row -> bindLazyRow rs listId row 1) rows >>= (@?= [0, 0])
 
-      , testCase "styled child type change reapplies style" $ do
-          (clickAction, rs) <- withActions $
-            createAction (pure ())
-          let style = defaultStyle { wsPadding = Just 10.0 }
-              widget1 = Styled style (Text TextConfig { tcLabel = "txt", tcFontConfig = Nothing, tcTextColor = Nothing })
-          renderWidget rs widget1
-          -- Re-render with different child type but same style
-          let widget2 = Styled style (Button (ButtonConfig "btn" clickAction Nothing Nothing))
-          ((), stderrOutput) <- captureStderr $ renderWidget rs widget2
-          -- applyStyle must fire setNumProp for padding on the new node
-          assertBool
-            ("setNumProp for padding should appear in stderr, got: " ++ stderrOutput)
-            ("setNumProp" `isInfixOf` stderrOutput && "10.00" `isInfixOf` stderrOutput)
-      ]
+  , testCase "a lazy column makes only the items of its rows, also when what's around it changes" $ do
+      ((), rs) <- withActions (pure ())
+      let page label = column
+            [ text label
+            , lazyColumn [keyedItem 0 (text "A"), keyedItem 1 (errorWithoutStackTrace "made an item no row shows")]
+            ]
+      renderWidget rs (page "x")
+      listId <- lazyIn rs
+      _ <- bindLazyRow rs listId 0 0
+      renderWidget rs (page "y")
 
-  , testGroup "TextInput in-place update"
-      [ testCase "TextInput value change preserves native node" $ do
-          (changeHandle, rs) <- withActions $
-            createOnChange (\_ -> pure ())
-          let widget1 = TextInput TextInputConfig
-                { tiInputType = InputNumber, tiHint = "% of 1RM", tiValue = ""
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          -- Re-render with a different value (simulates user typing)
-          let widget2 = TextInput TextInputConfig
-                { tiInputType = InputNumber, tiHint = "% of 1RM", tiValue = "80"
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          -- Same native node — in-place update, not destroy+create
-          nodeId1 @?= nodeId2
+  , testCase "a lazy column shows a changed item in its row, and new keys to the platform" $ do
+      ((), rs) <- withActions (pure ())
+      renderWidget rs (column [lazyColumn [keyedItem 0 (text "A")]])
+      listId <- lazyIn rs
+      _ <- bindLazyRow rs listId 0 0
+      let counted = (("setNumProp(node=" ++ show listId ++ ",") `isInfixOf`)
+      ((), changed) <- captureStderr (renderWidget rs (column [lazyColumn [keyedItem 0 (text "B")]]))
+      assertBool "the row shows the new item" ("value=\"B\"" `isInfixOf` changed)
+      assertBool "the platform isn't asked to show the items again" (not (counted changed))
+      ((), added) <- captureStderr (renderWidget rs (column [lazyColumn [keyedItem 0 (text "B"), keyedItem 1 (text "C")]]))
+      assertBool "the platform is told of the new item" (counted added)
 
-      , testCase "TextInput hint change preserves native node" $ do
-          (changeHandle, rs) <- withActions $
-            createOnChange (\_ -> pure ())
-          let widget1 = TextInput TextInputConfig
-                { tiInputType = InputText, tiHint = "old hint", tiValue = ""
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let nodeId1 = case tree1 of
-                Just node -> nodeIdOf node
-                Nothing   -> -1
-          let widget2 = TextInput TextInputConfig
-                { tiInputType = InputText, tiHint = "new hint", tiValue = ""
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let nodeId2 = case tree2 of
-                Just node -> nodeIdOf node
-                Nothing   -> -2
-          nodeId1 @?= nodeId2
+  , testCase "a lazy column's items are known by their keys, else their positions" $ do
+      ((), rs) <- withActions (pure ())
+      let listOf items = do
+            renderWidget rs (lazyColumn items)
+            rootOf rs
+      keyed <- listOf [keyedItem 7 (text "A"), keyedItem 9 (text "B")]
+      mapM (lazyItemKey rs keyed) [0, 1] >>= (@?= [7, 9])
+      plain <- listOf (map (item . text) ["A", "B"])
+      lazyItemKey rs plain 1 >>= (@?= 1)
 
-      , testCase "TextInput callback survives in-place update" $ do
-          ref <- newIORef ("" :: String)
-          (changeHandle, rs) <- withActions $
-            createOnChange (\t -> writeIORef ref (show t))
-          let widget1 = TextInput TextInputConfig
-                { tiInputType = InputNumber, tiHint = "weight", tiValue = ""
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-          renderWidget rs widget1
-          -- Simulate text change followed by re-render (new value)
-          let widget2 = TextInput TextInputConfig
-                { tiInputType = InputNumber, tiHint = "weight", tiValue = "80"
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-          renderWidget rs widget2
-          -- Callback should still work after in-place diff
-          dispatchTextEvent rs (onChangeId changeHandle) "95"
-          val <- readIORef ref
-          val @?= show ("95" :: String)
-
-      , testCase "TextInput inside Column preserves node on value change" $ do
-          (changeHandle, rs) <- withActions $
-            createOnChange (\_ -> pure ())
-          let mkWidget value = column
-                [ Text TextConfig { tcLabel = "header", tcFontConfig = Nothing, tcTextColor = Nothing }
-                , TextInput TextInputConfig
-                    { tiInputType = InputNumber, tiHint = "% of 1RM", tiValue = value
-                    , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-                , Text TextConfig { tcLabel = "footer", tcFontConfig = Nothing, tcTextColor = Nothing }
-                ]
-          renderWidget rs (mkWidget "")
-          tree1 <- readIORef (rsRenderedTree rs)
-          let inputNodeId1 = case tree1 of
-                Just node -> case childrenOf node of
-                  [_, inputNode, _] -> nodeIdOf inputNode
-                  _                 -> -1
-                Nothing -> -1
-          renderWidget rs (mkWidget "80")
-          tree2 <- readIORef (rsRenderedTree rs)
-          let inputNodeId2 = case tree2 of
-                Just node -> case childrenOf node of
-                  [_, inputNode, _] -> nodeIdOf inputNode
-                  _                 -> -2
-                Nothing -> -2
-          -- TextInput node is preserved (not destroyed+recreated)
-          inputNodeId1 @?= inputNodeId2
-
-      , testCase "inserting child at position 0 preserves keyed TextInput (issue #186)" $ do
-          ((changeHandle, clickAction), rs) <- withActions $ do
-            ch <- createOnChange (\_ -> pure ())
-            ca <- createAction (pure ())
-            pure (ch, ca)
-          -- Render: [TextInput(key=10), Button(key=20)]
-          let textInput = TextInput TextInputConfig
-                { tiInputType = InputText, tiHint = "enter text", tiValue = ""
-                , tiOnChange = changeHandle, tiFontConfig = Nothing, tiTextColor = Nothing, tiAutoFocus = False }
-              toggleBtn = Button ButtonConfig
-                { bcLabel = "toggle", bcAction = clickAction, bcFontConfig = Nothing, bcTextColor = Nothing }
-              widget1 = Column LayoutSettings
-                { lsWidgets = [keyedItem 10 textInput, keyedItem 20 toggleBtn]
-                , lsScrollable = False }
-          renderWidget rs widget1
-          tree1 <- readIORef (rsRenderedTree rs)
-          let inputNodeId1 = case tree1 of
-                Just node -> case childrenOf node of
-                  (inputNode : _) -> nodeIdOf inputNode
-                  _               -> -1
-                Nothing -> -1
-          -- Re-render: [Banner(unkeyed), TextInput(key=10), Button(key=20)]
-          let banner = Text TextConfig { tcLabel = "Banner", tcFontConfig = Nothing, tcTextColor = Nothing }
-              widget2 = Column LayoutSettings
-                { lsWidgets = [item banner, keyedItem 10 textInput, keyedItem 20 toggleBtn]
-                , lsScrollable = False }
-          renderWidget rs widget2
-          tree2 <- readIORef (rsRenderedTree rs)
-          let inputNodeId2 = case tree2 of
-                Just node -> case childrenOf node of
-                  (_ : inputNode : _) -> nodeIdOf inputNode
-                  _                   -> -2
-                Nothing -> -2
-          -- TextInput keeps same native node ID via explicit key matching
-          inputNodeId1 @?= inputNodeId2
-
-      , testCase "explicit keyed children survive reordering" $ do
-          ((), rs) <- withActions (pure ())
-          let itemA = keyedItem 1 (text "A")
-              itemB = keyedItem 2 (text "B")
-          -- Render: [A, B]
-          renderWidget rs (Column LayoutSettings { lsWidgets = [itemA, itemB], lsScrollable = False })
-          tree1 <- readIORef (rsRenderedTree rs)
-          let (childA1, childB1) = case tree1 of
-                Just node -> case childrenOf node of
-                  [cA, cB] -> (nodeIdOf cA, nodeIdOf cB)
-                  _        -> (-1, -1)
-                Nothing -> (-1, -1)
-          -- Reorder: [B, A]
-          renderWidget rs (Column LayoutSettings { lsWidgets = [itemB, itemA], lsScrollable = False })
-          tree2 <- readIORef (rsRenderedTree rs)
-          let (childB2, childA2) = case tree2 of
-                Just node -> case childrenOf node of
-                  [cB, cA] -> (nodeIdOf cB, nodeIdOf cA)
-                  _        -> (-2, -2)
-                Nothing -> (-2, -2)
-          -- Each child kept its native node ID despite reordering
-          childA1 @?= childA2
-          childB1 @?= childB2
-      ]
+  , testCase "a lazy column's items with the same native views have one shape" $ do
+      ((), rs) <- withActions (pure ())
+      renderWidget rs (lazyColumn (map item
+        [text "A", text "B", column [text "C"], column [text "D"], column [text "E", text "F"]]))
+      list <- rootOf rs
+      shapes <- mapM (lazyItemShape rs list) [0 .. 4]
+      let same i j = (shapes !! i) == (shapes !! j)
+      assertBool "two texts" (same 0 1)
+      assertBool "two columns of a text" (same 2 3)
+      assertBool "a text and a column" (not (same 0 2))
+      assertBool "columns of one text and of two" (not (same 2 4))
   ]
+
+-- | Get the native node of the whole screen.
+rootOf :: RenderState -> IO Int32
+rootOf rs = maybe (assertFailure "nothing is rendered") (pure . renderedNodeId) =<< readIORef (rsRenderedTree rs)
+
+-- | Get the node of the only lazy column.
+lazyIn :: RenderState -> IO Int32
+lazyIn rs = readIORef (rsLists rs) >>= \lists -> case Map.keys lists of
+  [nodeId] -> pure nodeId
+  _        -> assertFailure "not one lazy column"

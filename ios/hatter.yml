@@ -1,0 +1,10 @@
+# The settings that Hatter needs in Xcode. Include this file in project.yml and
+# add the group to the target of the app. Put the sources of Hatter in Hatter/,
+# the static library in lib/, and the headers in include/.
+settingGroups:
+  hatter:
+    SWIFT_OBJC_BRIDGING_HEADER: Hatter/Hatter-Bridging-Header.h
+    CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+    LIBRARY_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_DIR)/lib"]
+    HEADER_SEARCH_PATHS: ["$(inherited)", "$(PROJECT_DIR)/include"]
+    OTHER_LDFLAGS: ["$(inherited)", "-lHatter", "-lz", "-liconv", "-lc++", "-framework", "Accelerate", "-framework", "AudioToolbox", "-framework", "AVFoundation", "-framework", "AuthenticationServices", "-framework", "Contacts", "-framework", "CoreLocation", "-framework", "CoreBluetooth", "-framework", "ImageIO", "-framework", "WebKit", "-framework", "MapKit", "-framework", "PhotosUI", "-framework", "QuartzCore", "-framework", "QuickLook", "-framework", "UniformTypeIdentifiers", "-framework", "UserNotifications"]

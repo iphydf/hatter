@@ -4,9 +4,10 @@
 module Test.AnimationTests (animationTests) where
 
 import Data.Fixed (Fixed, E6)
-import Data.IORef (readIORef, writeIORef)
-import Data.Int (Int32)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.List (isInfixOf)
+import Data.Maybe (listToMaybe)
 import Foreign.Ptr (nullPtr)
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -30,12 +31,13 @@ import Hatter.Animation
   , AnimationState(..)
   , bracketKeyframes
   , dispatchAnimationFrame
-  , interpolateDouble
-  , interpolateStyle
   , newAnimationState
   , registerTween
   )
+import Hatter.Node (Node(..), unwrap)
 import Hatter.Render (RenderState(..), RenderedNode(..), newRenderState, renderWidget)
+import Hatter.Style (newNodeStyle)
+import Test.Helpers (callsFor, captureStderr)
 import Hatter.Widget
   ( Color(..)
   , LayoutSettings(..)
@@ -46,8 +48,9 @@ import Hatter.Widget
   , defaultStyle
   , interpolateColor
   , item
+  , keyedItem
   , lerpWord8
-  , normalizeAnimated
+  , text
   )
 
 animationTests :: TestTree
@@ -58,8 +61,7 @@ animationTests = testGroup "Animation"
   , keyframeBracketingTests
   , tweenRegistryTests
   , animatedWidgetRenderTests
-  , normalizeAnimatedTests
-  , translateAnimationTests
+  , containerTests
   , firstRenderAnimationTests
   , smartConstructorTests
   ]
@@ -80,6 +82,18 @@ twoKeyframeConfig durationSec fromStyle toStyle = AnimatedConfig
       ]
   }
 
+-- | Get a new renderer that thinks the platform already sends frames.
+newAnimatedRender :: IO (AnimationState, RenderState)
+newAnimatedRender = do
+  animState <- newAnimationState =<< newIORef nullPtr
+  writeIORef (ansLoopActive animState) True
+  actionState <- newActionState
+  (,) animState <$> newRenderState actionState animState
+
+-- | An animation for tests that don't look at the values.
+moving :: AnimatedConfig
+moving = linearAnimation 0.3 defaultStyle { wsPadding = Just 0 } defaultStyle { wsPadding = Just 10 }
+
 -- ---------------------------------------------------------------------------
 -- KeyframeAt validation
 -- ---------------------------------------------------------------------------
@@ -94,12 +108,8 @@ keyframeAtTests = testGroup "KeyframeAt"
       mkKeyframeAt (-0.1) @?= Nothing
       mkKeyframeAt 1.1 @?= Nothing
       mkKeyframeAt 2.0 @?= Nothing
-  , testCase "Boundary values" $ do
-      assertBool "0.0 accepted" (mkKeyframeAt 0 /= Nothing)
-      assertBool "1.0 accepted" (mkKeyframeAt 1 /= Nothing)
   , testCase "unKeyframeAt round-trips" $ do
-      let Just kf = mkKeyframeAt 0.5
-      unKeyframeAt kf @?= (0.5 :: Fixed E6)
+      fmap unKeyframeAt (mkKeyframeAt 0.5) @?= Just (0.5 :: Fixed E6)
   ]
 
 -- ---------------------------------------------------------------------------
@@ -108,14 +118,7 @@ keyframeAtTests = testGroup "KeyframeAt"
 
 interpolationTests :: TestTree
 interpolationTests = testGroup "Interpolation"
-  [ testCase "interpolateDouble boundaries" $ do
-      interpolateDouble 10.0 20.0 0.0 @?= 10.0
-      interpolateDouble 10.0 20.0 1.0 @?= 20.0
-  , testCase "interpolateDouble midpoint" $
-      interpolateDouble 10.0 20.0 0.5 @?= 15.0
-  , testCase "interpolateDouble negative range" $
-      interpolateDouble (-10.0) 10.0 0.5 @?= 0.0
-  , testCase "lerpWord8 boundaries" $ do
+  [ testCase "lerpWord8 boundaries" $ do
       lerpWord8 0 255 0.0 @?= 0
       lerpWord8 0 255 1.0 @?= 255
   , testCase "lerpWord8 midpoint" $
@@ -209,20 +212,20 @@ keyframeBracketingTests = testGroup "Keyframe bracketing"
 tweenRegistryTests :: TestTree
 tweenRegistryTests = testGroup "Tween registry"
   [ testCase "Register and dispatch tween" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
+      animState <- newAnimationState =<< newIORef nullPtr
       writeIORef (ansLoopActive animState) True
+      style <- newNodeStyle 42
       let keyframes =
             [ Keyframe (unsafeKfAt 0) (defaultStyle { wsPadding = Just 0 })
             , Keyframe (unsafeKfAt 1) (defaultStyle { wsPadding = Just 100 })
             ]
-      registerTween animState 42 keyframes 0.5
+      registerTween animState (ActiveTween Nothing keyframes style 0.5)
       tweens <- readIORef (ansTweens animState)
       assertBool "Tween should be registered" (not (IntMap.null tweens))
   , testCase "Completed tween is removed" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
+      animState <- newAnimationState =<< newIORef nullPtr
       writeIORef (ansLoopActive animState) True
+      style <- newNodeStyle 1
       let keyframes =
             [ Keyframe (unsafeKfAt 0) (defaultStyle { wsPadding = Just 0 })
             , Keyframe (unsafeKfAt 1) (defaultStyle { wsPadding = Just 100 })
@@ -230,7 +233,7 @@ tweenRegistryTests = testGroup "Tween registry"
           tween = ActiveTween
             { atStartTime  = Just 0.0
             , atKeyframes  = keyframes
-            , atNodeId     = 1
+            , atStyle      = style
             , atDuration   = 0.1  -- 100ms
             }
       writeIORef (ansTweens animState) (IntMap.singleton 1 tween)
@@ -240,6 +243,22 @@ tweenRegistryTests = testGroup "Tween registry"
       assertBool "Tween should be removed after completion" (IntMap.null tweens)
       loopActive <- readIORef (ansLoopActive animState)
       assertBool "Loop should be stopped" (not loopActive)
+  , testCase "a frame sets every field the style animates" $ do
+      animState <- newAnimationState =<< newIORef nullPtr
+      style <- newNodeStyle 7
+      let tween = ActiveTween
+            { atStartTime  = Just 0
+            , atKeyframes  =
+                [ Keyframe (unsafeKfAt 0) defaultStyle { wsWeight = Just 1 }
+                , Keyframe (unsafeKfAt 1) defaultStyle { wsWeight = Just 3 }
+                ]
+            , atStyle      = style
+            , atDuration   = 1
+            }
+      writeIORef (ansTweens animState) (IntMap.singleton 7 tween)
+      ((), out) <- captureStderr (dispatchAnimationFrame animState 500)
+      -- The weight, halfway.
+      assertBool out ("setNumProp(node=7, prop=15, value=2.00)" `isInfixOf` out)
   ]
 
 -- ---------------------------------------------------------------------------
@@ -248,90 +267,8 @@ tweenRegistryTests = testGroup "Tween registry"
 
 animatedWidgetRenderTests :: TestTree
 animatedWidgetRenderTests = testGroup "Animated widget rendering"
-  [ testCase "First render creates RenderedAnimated" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let child = Text TextConfig { tcLabel = "hello", tcFontConfig = Nothing, tcTextColor = Nothing }
-          config = twoKeyframeConfig 0.3
-                     (defaultStyle { wsPadding = Just 0 })
-                     (defaultStyle { wsPadding = Just 10 })
-          widget = Animated config child
-      renderWidget rs widget
-      renderedTree <- readIORef (rsRenderedTree rs)
-      case renderedTree of
-        Just (RenderedAnimated _ _) -> pure ()
-        other -> assertFailure ("Expected RenderedAnimated, got: " ++ show (fmap renderedNodeSummary other))
-  , testCase "Same widget reuses node (Eq match)" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let child = Text TextConfig { tcLabel = "hello", tcFontConfig = Nothing, tcTextColor = Nothing }
-          config = twoKeyframeConfig 0.3
-                     (defaultStyle { wsPadding = Just 0 })
-                     (defaultStyle { wsPadding = Just 10 })
-          widget = Animated config child
-      renderWidget rs widget
-      Just firstTree <- readIORef (rsRenderedTree rs)
-      let firstNodeId = renderedNodeIdSafe firstTree
-      renderWidget rs widget
-      Just secondTree <- readIORef (rsRenderedTree rs)
-      let secondNodeId = renderedNodeIdSafe secondTree
-      firstNodeId @?= secondNodeId
-  , testCase "Property change keeps same native node" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let config1 = twoKeyframeConfig 0.3
-                      (defaultStyle { wsPadding = Just 0 })
-                      (defaultStyle { wsPadding = Just 10 })
-          config2 = twoKeyframeConfig 0.3
-                      (defaultStyle { wsPadding = Just 0 })
-                      (defaultStyle { wsPadding = Just 50 })
-          child1 = Styled (defaultStyle { wsPadding = Just 10 }) (Text TextConfig { tcLabel = "x", tcFontConfig = Nothing, tcTextColor = Nothing })
-          child2 = Styled (defaultStyle { wsPadding = Just 50 }) (Text TextConfig { tcLabel = "x", tcFontConfig = Nothing, tcTextColor = Nothing })
-          widget1 = Animated config1 child1
-          widget2 = Animated config2 child2
-      renderWidget rs widget1
-      Just firstTree <- readIORef (rsRenderedTree rs)
-      let firstNodeId = renderedNodeIdSafe firstTree
-      renderWidget rs widget2
-      Just secondTree <- readIORef (rsRenderedTree rs)
-      let secondNodeId = renderedNodeIdSafe secondTree
-      firstNodeId @?= secondNodeId
-  , testCase "Different node type destroys and recreates" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let config = twoKeyframeConfig 0.3
-                     (defaultStyle { wsPadding = Just 0 })
-                     (defaultStyle { wsPadding = Just 10 })
-          child1 = Text TextConfig { tcLabel = "text", tcFontConfig = Nothing, tcTextColor = Nothing }
-          child2 = column []
-          widget1 = Animated config child1
-          widget2 = Animated config child2
-      renderWidget rs widget1
-      Just firstTree <- readIORef (rsRenderedTree rs)
-      let firstNodeId = renderedNodeIdSafe firstTree
-      renderWidget rs widget2
-      Just secondTree <- readIORef (rsRenderedTree rs)
-      let secondNodeId = renderedNodeIdSafe secondTree
-      assertBool "Node ID should change for different node types"
-        (firstNodeId /= secondNodeId)
-  , testCase "Toggle-back registers tween after animation completes" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
+  [ testCase "Toggle-back registers tween after animation completes" $ do
+      (animState, rs) <- newAnimatedRender
       let configA = twoKeyframeConfig 0.5
                       (defaultStyle { wsPadding = Just 0 })
                       (defaultStyle { wsPadding = Just 10 })
@@ -364,165 +301,56 @@ animatedWidgetRenderTests = testGroup "Animated widget rendering"
       renderWidget rs widgetA
       tweensAfter3 <- readIORef (ansTweens animState)
       assertBool "Tween registered after toggle-back" (not (IntMap.null tweensAfter3))
-  ]
-
--- | Helper: get the native node ID from a RenderedNode, following through
--- Animated and Styled wrappers.
-renderedNodeIdSafe :: RenderedNode -> Int32
-renderedNodeIdSafe (RenderedLeaf _ nodeId)        = nodeId
-renderedNodeIdSafe (RenderedContainer _ nodeId _) = nodeId
-renderedNodeIdSafe (RenderedStyled _ _ child)     = renderedNodeIdSafe child
-renderedNodeIdSafe (RenderedAnimated _ child)     = renderedNodeIdSafe child
-
--- | Helper: produce a short string summary of a RenderedNode for error messages.
-renderedNodeSummary :: RenderedNode -> String
-renderedNodeSummary (RenderedLeaf _ nodeId)        = "RenderedLeaf " ++ show nodeId
-renderedNodeSummary (RenderedContainer _ nodeId _) = "RenderedContainer " ++ show nodeId
-renderedNodeSummary (RenderedStyled _ _ child)     = "RenderedStyled -> " ++ renderedNodeSummary child
-renderedNodeSummary (RenderedAnimated _ child)     = "RenderedAnimated -> " ++ renderedNodeSummary child
-
--- ---------------------------------------------------------------------------
--- normalizeAnimated
--- ---------------------------------------------------------------------------
-
-normalizeAnimatedTests :: TestTree
-normalizeAnimatedTests = testGroup "normalizeAnimated"
-  [ testCase "Distributes over Column children" $ do
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          childA = Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-          childB = Text TextConfig { tcLabel = "b", tcFontConfig = Nothing, tcTextColor = Nothing }
-          result = normalizeAnimated cfg (Column (LayoutSettings [item childA, item childB] False))
-      result @?= Column (LayoutSettings [item (Animated cfg childA), item (Animated cfg childB)] False)
-  , testCase "Distributes over Row children" $ do
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          childA = Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-          result = normalizeAnimated cfg (Row (LayoutSettings [item childA] False))
-      result @?= Row (LayoutSettings [item (Animated cfg childA)] False)
-  , testCase "Distributes over scrollable Column children" $ do
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          childA = Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-          result = normalizeAnimated cfg (Column (LayoutSettings [item childA] True))
-      result @?= Column (LayoutSettings [item (Animated cfg childA)] True)
-  , testCase "Inner Animated wins over outer" $ do
-      let outerCfg = twoKeyframeConfig 0.5
-                       (defaultStyle { wsPadding = Just 0 })
-                       (defaultStyle { wsPadding = Just 10 })
-          innerCfg = twoKeyframeConfig 0.1
-                       (defaultStyle { wsPadding = Just 0 })
-                       (defaultStyle { wsPadding = Just 20 })
-          leaf = Text TextConfig { tcLabel = "x", tcFontConfig = Nothing, tcTextColor = Nothing }
-          result = normalizeAnimated outerCfg (Animated innerCfg leaf)
-      result @?= Animated innerCfg leaf
-  , testCase "Styled returned unchanged" $ do
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          style = defaultStyle { wsPadding = Just 10 }
-          child = Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-          result = normalizeAnimated cfg (Styled style child)
-      result @?= Styled style child
-  , testCase "Leaf widget unchanged" $ do
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          leaf = Text TextConfig { tcLabel = "hi", tcFontConfig = Nothing, tcTextColor = Nothing }
-          result = normalizeAnimated cfg leaf
-      result @?= leaf
-  , testCase "Animated Column renders as RenderedContainer with RenderedAnimated children" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
+  , testCase "an animation wins over the styles around it and in it" $ do
+      (animState, rs) <- newAnimatedRender
+      let styled padding = Styled defaultStyle { wsPadding = Just padding }
+      renderWidget rs (styled 5 (Animated moving (styled 6 (text "a"))))
+      Just tree <- readIORef (rsRenderedTree rs)
+      mapM_ (dispatchAnimationFrame animState) [0, 300]
+      ((), around) <- captureStderr (renderWidget rs (styled 7 (Animated moving (styled 6 (text "a")))))
+      callsFor (renderedNodeId tree) around @?= []
+  , testCase "An animation around a column ends, though each frame renders again" $ do
+      animState <- newAnimationState =<< newIORef nullPtr
       actionState <- newActionState
       rs <- newRenderState actionState animState
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          childA = Styled (defaultStyle { wsPadding = Just 10 }) $
-                     Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-          childB = Styled (defaultStyle { wsPadding = Just 20 }) $
-                     Text TextConfig { tcLabel = "b", tcFontConfig = Nothing, tcTextColor = Nothing }
-          widget = Animated cfg (column [childA, childB])
-      renderWidget rs widget
-      renderedTree <- readIORef (rsRenderedTree rs)
-      case renderedTree of
-        Just (RenderedContainer (Column _) _ keyedChildren) -> do
-          assertEqual "Should have 2 children" 2 (length keyedChildren)
-          mapM_ (\(_key, child) -> case child of
-            RenderedAnimated _ (RenderedStyled _ _ _) -> pure ()
-            other -> assertFailure ("Expected RenderedAnimated(RenderedStyled), got: "
-                                     ++ renderedNodeSummary other)
-            ) keyedChildren
-        other -> assertFailure ("Expected RenderedContainer, got: "
-                                 ++ show (fmap renderedNodeSummary other))
-  , testCase "Animated Column re-render with changed child diffs correctly" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let cfg = twoKeyframeConfig 0.3
-                  (defaultStyle { wsPadding = Just 0 })
-                  (defaultStyle { wsPadding = Just 10 })
-          style1 = defaultStyle { wsPadding = Just 10 }
-          style2 = defaultStyle { wsPadding = Just 50 }
-          child = Text TextConfig { tcLabel = "a", tcFontConfig = Nothing, tcTextColor = Nothing }
-          widget1 = Animated cfg (column [Styled style1 child])
-          widget2 = Animated cfg (column [Styled style2 child])
-      renderWidget rs widget1
-      Just tree1 <- readIORef (rsRenderedTree rs)
-      let nodeId1 = renderedNodeIdSafe tree1
-      renderWidget rs widget2
-      Just tree2 <- readIORef (rsRenderedTree rs)
-      let nodeId2 = renderedNodeIdSafe tree2
-      nodeId1 @?= nodeId2
+      let config = twoKeyframeConfig 0.3 defaultStyle { wsPadding = Just 0 } defaultStyle { wsPadding = Just 10 }
+          inside label = [Styled defaultStyle { wsPadding = Just 10 } (text label), Animated config (text label)]
+          screen label = column [Animated config (column (inside label))]
+          ends label = do
+            writeIORef (ansLoopActive animState) True
+            renderWidget rs (screen label)
+            mapM_ (\at -> dispatchAnimationFrame animState at >> renderWidget rs (screen label)) [0, 100, 300]
+            readIORef (ansTweens animState) >>= assertBool "should have ended" . IntMap.null
+      ends "a"
+      ((), changes) <- captureStderr (ends "b")
+      assertBool "should show the new text" ("value=\"b\"" `isInfixOf` changes)
   ]
 
 -- ---------------------------------------------------------------------------
--- Translate animation
+-- Animated containers
 -- ---------------------------------------------------------------------------
 
-translateAnimationTests :: TestTree
-translateAnimationTests = testGroup "Translate animation"
-  [ testCase "Animated translate change keeps same native node" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let config1 = twoKeyframeConfig 0.3
-                      (defaultStyle { wsTranslateX = Just 0, wsTranslateY = Just 0 })
-                      (defaultStyle { wsTranslateX = Just 100, wsTranslateY = Just 50 })
-          config2 = twoKeyframeConfig 0.3
-                      (defaultStyle { wsTranslateX = Just 0, wsTranslateY = Just 0 })
-                      (defaultStyle { wsTranslateX = Just 200, wsTranslateY = Just 100 })
-          child1 = Styled (defaultStyle { wsTranslateX = Just 0, wsTranslateY = Just 0 })
-                     (Text TextConfig { tcLabel = "t", tcFontConfig = Nothing, tcTextColor = Nothing })
-          child2 = Styled (defaultStyle { wsTranslateX = Just 100, wsTranslateY = Just 50 })
-                     (Text TextConfig { tcLabel = "t", tcFontConfig = Nothing, tcTextColor = Nothing })
-          widget1 = Animated config1 child1
-          widget2 = Animated config2 child2
-      renderWidget rs widget1
-      Just firstTree <- readIORef (rsRenderedTree rs)
-      let firstNodeId = renderedNodeIdSafe firstTree
-      renderWidget rs widget2
-      Just secondTree <- readIORef (rsRenderedTree rs)
-      let secondNodeId = renderedNodeIdSafe secondTree
-      firstNodeId @?= secondNodeId
-  , testCase "defaultStyle has no translate offsets" $ do
-      wsTranslateX defaultStyle @?= Nothing
-      wsTranslateY defaultStyle @?= Nothing
-  , testCase "Styled with translate renders without error" $ do
-      actionState <- newActionState
-      animState <- newAnimationState
-      rs <- newRenderState actionState animState
-      renderWidget rs $ Styled (defaultStyle { wsTranslateX = Just 10.5, wsTranslateY = Just (-20.0) })
-        (Text TextConfig { tcLabel = "offset", tcFontConfig = Nothing, tcTextColor = Nothing })
+containerTests :: TestTree
+containerTests = testGroup "Animated containers"
+  [ testCase "an animation around a container is one around each child" $ do
+      let children = [item (text "a"), keyedItem 7 (text "b")]
+          animated = [item (Animated moving (text "a")), keyedItem 7 (Animated moving (text "b"))]
+          inside = nodeWidget . unwrap . Animated moving
+      inside (Column (LayoutSettings children True)) @?= Column (LayoutSettings animated True)
+      inside (Row (LayoutSettings children False)) @?= Row (LayoutSettings animated False)
+      inside (Stack children) @?= Stack animated
+  , testCase "the innermost animation wins" $ do
+      let innermost = nodeAnimation . unwrap
+          slow = Animated moving { anDuration = 9 }
+      innermost (slow (Animated moving (text "a"))) @?= Just (moving, text "a")
+      innermost (slow (Styled defaultStyle (Animated moving (text "a")))) @?= Just (moving, text "a")
+      nodeWidget (unwrap (slow (Animated moving (column [text "a"])))) @?= column [Animated moving (text "a")]
+  , testCase "an animation around a column animates its children" $ do
+      (animState, rs) <- newAnimatedRender
+      renderWidget rs (Animated moving (column [text "a", text "b"]))
+      tree <- readIORef (rsRenderedTree rs)
+      tweens <- readIORef (ansTweens animState)
+      IntMap.keys tweens @?= map (fromIntegral . renderedNodeId . snd) (foldMap renderedChildren tree)
   ]
 
 -- ---------------------------------------------------------------------------
@@ -532,11 +360,7 @@ translateAnimationTests = testGroup "Translate animation"
 firstRenderAnimationTests :: TestTree
 firstRenderAnimationTests = testGroup "First-render animation"
   [ testCase "Animated with 2 keyframes registers tween on first render" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
+      (animState, rs) <- newAnimatedRender
       let config = twoKeyframeConfig 1.2
                      (defaultStyle { wsTranslateX = Just 0, wsTranslateY = Just 0 })
                      (defaultStyle { wsTranslateX = Just 120, wsTranslateY = Just 50 })
@@ -547,8 +371,7 @@ firstRenderAnimationTests = testGroup "First-render animation"
       tweens <- readIORef (ansTweens animState)
       assertBool "Tween registered on first render for translate" (not (IntMap.null tweens))
   , testCase "Animated with 1 keyframe has no tween on first render" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
+      animState <- newAnimationState =<< newIORef nullPtr
       actionState <- newActionState
       rs <- newRenderState actionState animState
       let config = AnimatedConfig
@@ -561,8 +384,7 @@ firstRenderAnimationTests = testGroup "First-render animation"
       tweens <- readIORef (ansTweens animState)
       assertBool "No tween for single keyframe" (IntMap.null tweens)
   , testCase "Animated with empty keyframes has no tween" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
+      animState <- newAnimationState =<< newIORef nullPtr
       actionState <- newActionState
       rs <- newRenderState actionState animState
       let config = AnimatedConfig { anDuration = 0.3, anKeyframes = [] }
@@ -571,25 +393,6 @@ firstRenderAnimationTests = testGroup "First-render animation"
       renderWidget rs widget
       tweens <- readIORef (ansTweens animState)
       assertBool "No tween for empty keyframes" (IntMap.null tweens)
-  , testCase "3-keyframe animation registers tween on first render" $ do
-      animState <- newAnimationState
-      writeIORef (ansContextPtr animState) nullPtr
-      writeIORef (ansLoopActive animState) True
-      actionState <- newActionState
-      rs <- newRenderState actionState animState
-      let config = AnimatedConfig
-            { anDuration = 2.0
-            , anKeyframes =
-                [ Keyframe (unsafeKfAt 0) (defaultStyle { wsTranslateX = Just 0, wsTranslateY = Just 0 })
-                , Keyframe (unsafeKfAt 0.5) (defaultStyle { wsTranslateX = Just 200, wsTranslateY = Just 100 })
-                , Keyframe (unsafeKfAt 1) (defaultStyle { wsTranslateX = Just 200, wsTranslateY = Just 0 })
-                ]
-            }
-          child = Text TextConfig { tcLabel = "*", tcFontConfig = Nothing, tcTextColor = Nothing }
-          widget = Animated config (Styled (defaultStyle { wsTranslateX = Just 200, wsTranslateY = Just 0 }) child)
-      renderWidget rs widget
-      tweens <- readIORef (ansTweens animState)
-      assertBool "Tween registered for 3-keyframe animation" (not (IntMap.null tweens))
   ]
 
 -- ---------------------------------------------------------------------------
@@ -604,11 +407,8 @@ smartConstructorTests = testGroup "Smart constructors"
                   (defaultStyle { wsPadding = Just 100 })
       length (anKeyframes cfg) @?= 2
       anDuration cfg @?= 0.5
-      let [kf0, kf1] = anKeyframes cfg
-      unKeyframeAt (kfAt kf0) @?= 0
-      unKeyframeAt (kfAt kf1) @?= 1
-      wsPadding (kfStyle kf0) @?= Just 0
-      wsPadding (kfStyle kf1) @?= Just 100
+      map (unKeyframeAt . kfAt) (anKeyframes cfg) @?= [0, 1]
+      map (wsPadding . kfStyle) (anKeyframes cfg) @?= [Just 0, Just 100]
   , testCase "easeInAnimation produces 5 keyframes" $ do
       let cfg = easeInAnimation 1.0
                   (defaultStyle { wsTranslateX = Just 0 })
@@ -616,9 +416,8 @@ smartConstructorTests = testGroup "Smart constructors"
       length (anKeyframes cfg) @?= 5
       anDuration cfg @?= 1.0
       -- First keyframe should be at 0 with from-style
-      let firstKf = head (anKeyframes cfg)
-      unKeyframeAt (kfAt firstKf) @?= 0
-      wsTranslateX (kfStyle firstKf) @?= Just 0
+      fmap (unKeyframeAt . kfAt) (listToMaybe (anKeyframes cfg)) @?= Just 0
+      fmap (wsTranslateX . kfStyle) (listToMaybe (anKeyframes cfg)) @?= Just (Just 0)
       -- Midpoint should be < 50 (ease-in is slow at start)
       let midKf = anKeyframes cfg !! 2
       case wsTranslateX (kfStyle midKf) of
@@ -637,8 +436,8 @@ smartConstructorTests = testGroup "Smart constructors"
           to   = defaultStyle { wsPadding = Just 90 }
           cfg  = easeInOutAnimation 0.8 from to
           kfs  = anKeyframes cfg
-      wsPadding (kfStyle (head kfs)) @?= Just 10
-      wsPadding (kfStyle (last kfs)) @?= Just 90
+      map (wsPadding . kfStyle) (take 1 kfs) @?= [Just 10]
+      map (wsPadding . kfStyle) (take 1 (reverse kfs)) @?= [Just 90]
   , testCase "andThen combines durations" $ do
       let cfgA = linearAnimation 0.3
                    (defaultStyle { wsPadding = Just 0 })

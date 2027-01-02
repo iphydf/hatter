@@ -8,11 +8,9 @@
  * cabal test can verify the Haskell animation callback chain.
  */
 
+#include "Hatter.h"
 #include "AnimationBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI export (dispatches animation frame back to Haskell) */
-extern void haskellOnAnimationFrame(void *ctx, double timestampMs);
 
 static void (*g_start_loop_impl)(void *) = NULL;
 static void (*g_stop_loop_impl)(void) = NULL;

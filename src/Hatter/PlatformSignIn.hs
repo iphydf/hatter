@@ -10,15 +10,13 @@
 --   * Android\/Wear OS: Google identity via @AccountManager@
 --   * Desktop: stub returns fake credentials synchronously
 --
--- The callback registry follows the same sequential 'IORef' 'Int32'
--- pattern used by "Hatter.AuthSession".
--- Single callback map (only one operation type).
+-- Results come back by request number, as for the other platform
+-- requests ("Hatter.Requests").
 module Hatter.PlatformSignIn
   ( SignInProvider(..)
   , SignInCredential(..)
   , SignInResult(..)
-  , PlatformSignInState(..)
-  , newPlatformSignInState
+  , PlatformSignInState
   , providerToInt
   , providerFromInt
   , signInResultFromInt
@@ -27,16 +25,10 @@ module Hatter.PlatformSignIn
   )
 where
 
-import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
-import Data.Int (Int32)
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
 import Data.Text (Text)
 import Foreign.C.Types (CInt(..))
-import Foreign.Ptr (Ptr, nullPtr)
-import System.IO (hPutStrLn, stderr)
-import Unwitch.Convert.CInt qualified as CInt
-import Unwitch.Convert.Int32 qualified as Int32
+import Foreign.Ptr (Ptr)
+import Hatter.Requests (Requests, answer, request)
 
 -- | Identity provider for platform sign-in.
 data SignInProvider
@@ -66,30 +58,8 @@ data SignInResult
   | SignInError Text                -- ^ Platform-specific error message
   deriving (Show, Eq)
 
--- | Mutable state for the platform sign-in callback registry.
-data PlatformSignInState = PlatformSignInState
-  { psiCallbacks  :: IORef (IntMap (SignInResult -> IO ()))
-    -- ^ Map from requestId -> sign-in result callback
-  , psiNextId     :: IORef Int32
-    -- ^ Next available request ID
-  , psiContextPtr :: IORef (Ptr ())
-    -- ^ Opaque context pointer passed to the C bridge.
-    -- Set by 'AppContext.newAppContext' after the 'StablePtr' is created.
-  }
-
--- | Create a fresh 'PlatformSignInState' with no pending callbacks.
--- The context pointer is initially null and must be set via
--- 'psiContextPtr' before calling 'startPlatformSignIn'.
-newPlatformSignInState :: IO PlatformSignInState
-newPlatformSignInState = do
-  callbacks  <- newIORef IntMap.empty
-  nextId     <- newIORef 0
-  contextPtr <- newIORef nullPtr
-  pure PlatformSignInState
-    { psiCallbacks  = callbacks
-    , psiNextId     = nextId
-    , psiContextPtr = contextPtr
-    }
+-- | What waits for the platform's sign-in requests.
+type PlatformSignInState = Requests SignInResult
 
 -- | Convert a 'SignInProvider' to its C bridge integer code.
 providerToInt :: SignInProvider -> CInt
@@ -126,30 +96,17 @@ signInResultFromInt _ _ _ _ _ _ = Nothing
 -- the C bridge. The callback fires when the sign-in completes
 -- (or synchronously on desktop via the stub that returns fake credentials).
 startPlatformSignIn :: PlatformSignInState -> SignInProvider -> (SignInResult -> IO ()) -> IO ()
-startPlatformSignIn signInState provider callback = do
-  requestId <- readIORef (psiNextId signInState)
-  modifyIORef' (psiCallbacks signInState) (IntMap.insert (Int32.toInt requestId) callback)
-  writeIORef (psiNextId signInState) (requestId + 1)
-  ctx <- readIORef (psiContextPtr signInState)
-  c_platformSignInStart ctx (Int32.toCInt requestId) (providerToInt provider)
+startPlatformSignIn signInState provider callback =
+  request signInState callback $ \ctx requestId ->
+    c_platformSignInStart ctx requestId (providerToInt provider)
 
 -- | Dispatch a platform sign-in result from the platform back to the
 -- registered Haskell callback. Removes the callback after firing.
--- Unknown request IDs or status codes are silently logged to stderr.
+-- Unknown request IDs or status codes are logged.
 dispatchPlatformSignInResult :: PlatformSignInState -> CInt -> CInt -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> CInt -> IO ()
 dispatchPlatformSignInResult signInState requestId statusCode maybeToken maybeUserId maybeEmail maybeFullName providerCode =
-  case signInResultFromInt statusCode maybeToken maybeUserId maybeEmail maybeFullName providerCode of
-    Nothing -> hPutStrLn stderr $
-      "dispatchPlatformSignInResult: unknown status code " ++ show statusCode
-    Just result -> do
-      let reqKey = CInt.toInt requestId
-      callbacks <- readIORef (psiCallbacks signInState)
-      case IntMap.lookup reqKey callbacks of
-        Just callback -> do
-          modifyIORef' (psiCallbacks signInState) (IntMap.delete reqKey)
-          callback result
-        Nothing -> hPutStrLn stderr $
-          "dispatchPlatformSignInResult: unknown request ID " ++ show requestId
+  answer "dispatchPlatformSignInResult" signInState requestId statusCode
+    (signInResultFromInt statusCode maybeToken maybeUserId maybeEmail maybeFullName providerCode)
 
 -- | FFI import: start a platform sign-in via the C bridge.
 foreign import ccall "platform_sign_in_start"

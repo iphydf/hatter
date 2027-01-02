@@ -2,22 +2,24 @@
  * Minimal dlopen/dlsym for a statically linked Android binary.
  *
  * dlopen: returns a fake non-NULL handle (the binary itself).
- * dlsym:  walks the .dynsym table (populated by --export-dynamic)
- *         to find symbols by name.
+ * dlsym:  walks the binary's own symbol table (.symtab), read from
+ *         /proc/self/exe, to find global symbols by name.
  *
  * Works for both aarch64 (ELF64) and armv7a (ELF32).
- * Handles both SysV hash (DT_HASH) and GNU hash (DT_GNU_HASH)
- * for determining the symbol count.
  *
- * For non-PIE static binaries (ET_EXEC), d_ptr values in _DYNAMIC
- * are already absolute virtual addresses.
+ * We read .symtab rather than .dynsym because LLD 21 makes no
+ * .dynsym in a static link, even with --export-dynamic. For non-PIE
+ * static binaries (ET_EXEC), symbol values are absolute virtual
+ * addresses.
  *
- * Requires: -Wl,--export-dynamic at link time.
+ * Requires: an unstripped binary.
  */
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <elf.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <unistd.h>
 
@@ -43,17 +45,14 @@ static void diag_hex(const char *label, unsigned long val) {
 
 /* Architecture-independent ELF types. */
 #if __SIZEOF_POINTER__ == 8
-typedef Elf64_Dyn ElfDyn;
+typedef Elf64_Ehdr ElfEhdr;
+typedef Elf64_Shdr ElfShdr;
 typedef Elf64_Sym ElfSym;
-typedef Elf64_Addr ElfAddr;
 #else
-typedef Elf32_Dyn ElfDyn;
+typedef Elf32_Ehdr ElfEhdr;
+typedef Elf32_Shdr ElfShdr;
 typedef Elf32_Sym ElfSym;
-typedef Elf32_Addr ElfAddr;
 #endif
-
-/* _DYNAMIC is provided by the linker. */
-extern ElfDyn _DYNAMIC[] __attribute__((weak));
 
 static ElfSym     *g_symtab  = NULL;
 static const char *g_strtab  = NULL;
@@ -61,69 +60,50 @@ static uint32_t    g_strsz   = 0;
 static uint32_t    g_nsyms   = 0;
 static int         g_inited  = 0;
 
-/* Compute nsyms from GNU hash table. */
-static uint32_t gnu_hash_nsyms(const uint32_t *gnu_hash) {
-    uint32_t nbuckets   = gnu_hash[0];
-    uint32_t symoffset  = gnu_hash[1];
-    uint32_t bloom_size = gnu_hash[2];
-#if __SIZEOF_POINTER__ == 8
-    const uint32_t *buckets = gnu_hash + 4 + bloom_size * 2;
-#else
-    const uint32_t *buckets = gnu_hash + 4 + bloom_size;
-#endif
-    const uint32_t *chains  = buckets + nbuckets;
-
-    uint32_t max_idx = 0;
-    uint32_t i;
-    for (i = 0; i < nbuckets; i++) {
-        if (buckets[i] > max_idx)
-            max_idx = buckets[i];
+/* Read size bytes at offset into a new buffer, or return NULL. */
+static void *read_at(int fd, off_t offset, size_t size) {
+    char *buf = malloc(size);
+    size_t done = 0;
+    if (!buf) return NULL;
+    while (done < size) {
+        ssize_t n = pread(fd, buf + done, size - done, offset + (off_t)done);
+        if (n <= 0) { free(buf); return NULL; }
+        done += (size_t)n;
     }
-    if (max_idx < symoffset) return symoffset;
-
-    const uint32_t *chain_entry = chains + (max_idx - symoffset);
-    while (!(*chain_entry & 1)) {
-        max_idx++;
-        chain_entry++;
-    }
-    return max_idx + 1;
+    return buf;
 }
 
 static void init_symtab(void) {
-    ElfDyn *d;
-    const uint32_t *gnu_hash_ptr = NULL;
+    ElfEhdr ehdr;
+    ElfShdr *shdrs;
+    uint32_t i;
+    int fd;
     g_inited = 1;
     diag("dl_impl: init_symtab called\n");
-    if (!_DYNAMIC) { diag("dl_impl: _DYNAMIC is NULL!\n"); return; }
-    for (d = _DYNAMIC; d->d_tag != DT_NULL; d++) {
-        switch (d->d_tag) {
-        case DT_SYMTAB:
-            g_symtab = (ElfSym *)(uintptr_t)d->d_un.d_ptr;
-            break;
-        case DT_STRTAB:
-            g_strtab = (const char *)(uintptr_t)d->d_un.d_ptr;
-            break;
-        case DT_STRSZ:
-            g_strsz = (uint32_t)d->d_un.d_val;
-            break;
-        case DT_HASH: {
-            uint32_t *h = (uint32_t *)(uintptr_t)d->d_un.d_ptr;
-            g_nsyms = h[1];
-            break;
-        }
-        case DT_GNU_HASH:
-            gnu_hash_ptr = (const uint32_t *)(uintptr_t)d->d_un.d_ptr;
-            break;
-        }
+    fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { diag("dl_impl: can't open /proc/self/exe\n"); return; }
+    if (pread(fd, &ehdr, sizeof ehdr, 0) != (ssize_t)sizeof ehdr
+        || ehdr.e_type != ET_EXEC || ehdr.e_shentsize != sizeof(ElfShdr)) {
+        diag("dl_impl: not a non-PIE executable\n");
+        close(fd);
+        return;
     }
-    if (g_nsyms == 0 && gnu_hash_ptr) {
-        diag("dl_impl: using DT_GNU_HASH fallback\n");
-        g_nsyms = gnu_hash_nsyms(gnu_hash_ptr);
+    shdrs = read_at(fd, (off_t)ehdr.e_shoff, (size_t)ehdr.e_shnum * sizeof *shdrs);
+    for (i = 0; shdrs && i < ehdr.e_shnum; i++) {
+        if (shdrs[i].sh_type != SHT_SYMTAB || shdrs[i].sh_link >= ehdr.e_shnum)
+            continue;
+        const ElfShdr *strs = &shdrs[shdrs[i].sh_link];
+        g_symtab = read_at(fd, (off_t)shdrs[i].sh_offset, shdrs[i].sh_size);
+        g_strtab = read_at(fd, (off_t)strs->sh_offset, strs->sh_size);
+        g_nsyms  = (uint32_t)(shdrs[i].sh_size / sizeof(ElfSym));
+        g_strsz  = (uint32_t)strs->sh_size;
+        break;
     }
+    free(shdrs);
+    close(fd);
+    if (!g_symtab) diag("dl_impl: no .symtab (stripped?)\n");
     diag_hex("dl_impl: g_nsyms = ", g_nsyms);
     diag_hex("dl_impl: g_strsz = ", g_strsz);
-    diag_hex("dl_impl: g_symtab = ", (unsigned long)g_symtab);
-    diag_hex("dl_impl: g_strtab = ", (unsigned long)g_strtab);
 }
 
 /*
@@ -303,7 +283,7 @@ void *dlsym(void *handle, const char *symbol) {
     if (!g_inited) init_symtab();
 
 #if defined(__arm__) || defined(__thumb__)
-    /* Check ARM EABI builtins first (static, not in .dynsym). */
+    /* Check ARM EABI builtins first (static, so local in .symtab). */
     {
         void *aeabi = lookup_aeabi(symbol);
         if (aeabi) return aeabi;
@@ -313,7 +293,9 @@ void *dlsym(void *handle, const char *symbol) {
     if (!g_symtab || !g_strtab) return NULL;
     for (i = 0; i < g_nsyms; i++) {
         if (g_strsz > 0 && g_symtab[i].st_name >= g_strsz) continue;
+        /* Local symbols may share a name with someone else's global. */
         if (g_symtab[i].st_shndx != SHN_UNDEF &&
+            (g_symtab[i].st_info >> 4) != STB_LOCAL &&
             g_symtab[i].st_name  != 0 &&
             strcmp(g_strtab + g_symtab[i].st_name, symbol) == 0) {
             return (void *)(uintptr_t)g_symtab[i].st_value;

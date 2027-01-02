@@ -10,6 +10,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Foreign.Ptr (Ptr)
 import Hatter
   ( MobileApp(..)
+  , UserState(..)
   , Action
   , startMobileApp
   , platformLog
@@ -23,7 +24,7 @@ import Hatter.PlatformSignIn
   ( SignInProvider(..)
   , SignInResult(..)
   , SignInCredential(..)
-  , PlatformSignInState(..)
+  , PlatformSignInState
   , startPlatformSignIn
   )
 import Hatter.Widget
@@ -31,6 +32,7 @@ import Hatter.Widget
   , TextConfig(..)
   , Widget(..)
   , column
+  , button
   )
 
 main :: IO (Ptr AppContext)
@@ -68,23 +70,13 @@ main = do
     , maActionState = actionState
     }
   appCtx <- derefAppContext ctxPtr
-  writeIORef signInStateRef (Just (acPlatformSignInState appCtx))
+  writeIORef signInStateRef (Just (userPlatformSignInState (acUserState appCtx)))
   pure ctxPtr
 
 -- | Builds a Column with a label and two sign-in buttons.
 platformSignInDemoView :: Action -> Action -> IO Widget
 platformSignInDemoView onAppleSignIn onGoogleSignIn = pure $ column
   [ Text TextConfig { tcLabel = "PlatformSignIn Demo", tcFontConfig = Nothing, tcTextColor = Nothing }
-  , Button ButtonConfig
-      { bcLabel      = "Sign in with Apple"
-      , bcAction     = onAppleSignIn
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
-  , Button ButtonConfig
-      { bcLabel      = "Sign in with Google"
-      , bcAction     = onGoogleSignIn
-      , bcFontConfig = Nothing
-      , bcTextColor = Nothing
-      }
+  , button "Sign in with Apple" onAppleSignIn
+  , button "Sign in with Google" onGoogleSignIn
   ]

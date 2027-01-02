@@ -9,9 +9,20 @@
 #include "CameraBridge.h"
 #include "BottomSheetBridge.h"
 #include "HttpBridge.h"
+#import "HatterAppDelegate.h"
 
 /* Set platform globals (locale, files dir) before haskellRunMain */
 void setup_ios_platform_globals(void);
+
+/* Get the database key from the Keychain before haskellRunMain */
+void setup_ios_database_key(void);
+
+/* Set up the bridges that the app may use in haskellRunMain */
+void setup_ios_picture_bridge(void);
+void setup_ios_push_bridge(void);
+void setup_ios_notification_bridge(void);
+void setup_ios_call_audio_bridge(void);
+void setup_ios_call_video_bridge(void);
 
 /* iOS UI bridge setup — called from Swift before haskellRenderUI */
 void setup_ios_ui_bridge(void *viewController, void *haskellCtx);

@@ -2,7 +2,7 @@
 # Android device info test: install device-info APK, launch app,
 # verify device information is retrieved and logged.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, DEVICE_INFO_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -15,7 +15,7 @@ install_apk "$DEVICE_INFO_APK" || { echo "FAIL: install_apk"; exit 1; }
 "$ADB" -s "$EMULATOR_SERIAL" shell am start -n "$PACKAGE/$ACTIVITY"
 
 wait_for_logcat "setRoot" 120 || true
-wait_for_logcat "DeviceInfo model:" 30 || true
+wait_for_logcat "DeviceInfo screenHeight:" 30 || true
 
 LOGCAT_FILE="$WORK_DIR/deviceinfo_logcat.txt"
 "$ADB" -s "$EMULATOR_SERIAL" logcat -d '*:I' > "$LOGCAT_FILE" 2>&1 || true

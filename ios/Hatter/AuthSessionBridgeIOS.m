@@ -10,20 +10,11 @@
 
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <UIKit/UIKit.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "AuthSessionBridge.h"
 
 #define LOG_TAG "AuthSessionBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnAuthSessionResult(void *ctx, int32_t requestId,
-                                        int32_t statusCode,
-                                        const char *redirectUrl,
-                                        const char *errorMessage);
+#include "LogIOS.h"
 
 /* Presentation context provider for ASWebAuthenticationSession */
 @interface AuthSessionPresentationContext : NSObject <ASWebAuthenticationPresentationContextProviding>
@@ -107,8 +98,6 @@ static void ios_auth_session_start(void *ctx, int32_t requestId,
  */
 void setup_ios_auth_session_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     auth_session_register_impl(ios_auth_session_start);
 
     LOGI("iOS auth session bridge initialized");

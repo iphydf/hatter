@@ -8,18 +8,11 @@
  */
 
 #import <CoreLocation/CoreLocation.h>
-#import <os/log.h>
+#include "Hatter.h"
 #include "LocationBridge.h"
 
 #define LOG_TAG "LocationBridge"
-static os_log_t g_log;
-
-#define LOGI(fmt, ...) os_log_info(g_log, fmt, ##__VA_ARGS__)
-#define LOGE(fmt, ...) os_log_error(g_log, fmt, ##__VA_ARGS__)
-
-/* Haskell FFI export (dispatches location update back to Haskell callback) */
-extern void haskellOnLocationUpdate(void *ctx, double lat, double lon,
-                                     double alt, double acc);
+#include "LogIOS.h"
 
 /* ---- Location delegate ---- */
 
@@ -92,8 +85,6 @@ static void ios_location_stop_updates(void)
  */
 void setup_ios_location_bridge(void *haskellCtx)
 {
-    g_log = os_log_create("me.jappie.hatter", LOG_TAG);
-
     location_register_impl(ios_location_start_updates,
                            ios_location_stop_updates);
 

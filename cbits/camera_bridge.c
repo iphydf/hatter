@@ -12,19 +12,9 @@
  * rather than stored as a global, allowing multiple contexts to coexist.
  */
 
+#include "Hatter.h"
 #include "CameraBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI exports (called from desktop stub to dispatch results back) */
-extern void haskellOnCameraResult(void *ctx, int32_t requestId,
-                                   int32_t statusCode,
-                                   const uint8_t *imageData, int32_t imageDataLen,
-                                   int32_t width, int32_t height);
-extern void haskellOnVideoFrame(void *ctx, int32_t requestId,
-                                 const uint8_t *frameData, int32_t frameDataLen,
-                                 int32_t width, int32_t height);
-extern void haskellOnAudioChunk(void *ctx, int32_t requestId,
-                                 const uint8_t *audioData, int32_t audioDataLen);
 
 /* Minimal JPEG: SOI + EOI markers */
 static const uint8_t stub_jpeg[] = { 0xFF, 0xD8, 0xFF, 0xD9 };

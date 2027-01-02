@@ -44,7 +44,13 @@ data UserState = UserState
   , userRequestRedraw         :: IO ()
     -- ^ Request a UI re-render from a background thread.
     -- On mobile, this posts to the main/UI thread; on desktop
-    -- it calls haskellRenderUI directly.
+    -- it calls haskellRenderUI directly. We already do this after
+    -- events and after answers to requests.
+  , userOnUi                  :: IO () -> IO ()
+    -- ^ Run an action on the UI thread, before the next render. All threads
+    -- can use this. We only need it in background threads, because
+    -- callbacks and 'maView' already run on the UI thread. Functions of
+    -- the platform, like dialogs and permissions, only work there.
   }
 
 -- | Application definition record. Downstream apps create one of these
@@ -52,6 +58,8 @@ data UserState = UserState
 data MobileApp = MobileApp
   { maContext     :: MobileContext
   , maView        :: UserState -> IO Widget
+    -- ^ Get the widgets to show. We don't call this while the app is hidden, for
+    -- example in the background.
   , maActionState :: ActionState
     -- ^ Shared callback registry for 'Action' / 'OnChange' handles.
   }

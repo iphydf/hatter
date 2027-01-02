@@ -1,0 +1,43 @@
+// Material 3, light or dark as the browser is. Roboto comes with the page
+// (angular.json), not from a font service.
+@use '@angular/material' as mat;
+
+html {
+  height: 100%;
+  color-scheme: light dark;
+  @include mat.theme((
+    color: (
+      primary: mat.$azure-palette,
+      tertiary: mat.$blue-palette,
+    ),
+    typography: Roboto,
+    density: 0,
+  ));
+}
+
+body {
+  margin: 0;
+  height: 100%;
+  background-color: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface);
+  font: var(--mat-sys-body-large);
+}
+
+// As on Android, children are as wide as a column unless they have a width. The
+// children of a stack share its only cell. The root always fills the page.
+hatter-column,
+hatter-scroll-view > div,
+hatter-lazy-column > div {
+  > :not(.has-width) {
+    align-self: stretch;
+  }
+}
+
+hatter-stack > * {
+  grid-area: 1 / 1;
+}
+
+hatter-root > * {
+  width: 100% !important;
+  height: 100% !important;
+}

@@ -22,10 +22,12 @@ required.  A local Mac user and CI run the exact same command.
   the VM, copies the repo in, runs `nix-build nix/apk.nix` inside (where the
   host is Linux, so it takes the native branch -- no recursion), and copies the
   resulting `hatter.apk` back to `$out`.  The in-VM build pulls the cross
-  toolchain from `nix-cache.jappie.me`.
+  toolchain from `nix-cache.jappie.me` and from the caches in
+  `extraSubstituters`.
 
 The CI `macos-apk` job is therefore just `nix-build nix/apk.nix` on a
-`macos-15-intel` runner -- all the VM logic is in nix, not CI steps.
+`macos-15-intel` runner, with our Cachix cache as an argument -- all the VM
+logic is in nix, not CI steps.
 
 Getting the VM to work on a GitHub-hosted runner needed four fixes, each peeled
 off by a failing CI run:
@@ -34,10 +36,9 @@ off by a failing CI run:
    For the project's unstable pin the VM's guest closure is not on
    cache.nixos.org, so realizing it on the Mac would need the very Linux
    builder we are creating (bootstrap loop).  A stable release is cached.
-2. **Reload the nix daemon before launching the VM**, not after.  Restarting
-   it afterwards races `create-builder`'s `nix-store --add` (which shares the
-   SSH key dir into the store) and leaves the VM key share empty, so the VM
-   never boots.
+2. **Make the SSH key for the VM in a derivation.**  `create-builder` adds the
+   key to the store from inside our build.  In CI, the Nix daemon dropped that
+   connection, and the VM booted without a key.
 3. **`QEMU_KERNEL_PARAMS=noapic`.**  GitHub runners have no nested virt, so
    QEMU falls back to TCG software emulation, under which the guest kernel
    panics at boot with "IO-APIC + timer doesn't work!".  noapic (the kernel's
@@ -51,7 +52,7 @@ off by a failing CI run:
    Darwin run-script, not the cached guest closure.
 
 Caveat: the build runs under TCG software emulation, so it is slow (~1.5 h)
-and the job timeout is 120 min.  It is substitution-heavy (cached deps come
+and the job timeout is 360 min.  It is substitution-heavy (cached deps come
 from the jappie cache via the client); only hatter, hatter-android and the
 APK assembly actually compile on the VM.
 

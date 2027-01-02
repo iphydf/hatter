@@ -1,0 +1,9 @@
+/* Android only looks for these functions in libhatter.so. If we exported the
+ * others too, the linker couldn't drop any unused code. */
+{
+  global:
+    JNI_On*;
+    Java_*;
+  local:
+    *;
+};

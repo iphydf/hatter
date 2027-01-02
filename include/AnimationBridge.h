@@ -22,7 +22,9 @@ void animation_start_loop(void *ctx);
 void animation_stop_loop(void);
 
 /* Register platform-specific implementations.
- * Called by platform setup functions (setup_android_animation_bridge, etc). */
+ * Called by platform setup functions (setup_android_animation_bridge, etc).
+ * A platform without a frame loop can use haskellEndAnimations() (Hatter.h)
+ * as start_loop. */
 void animation_register_impl(
     void (*start_loop)(void *),
     void (*stop_loop)(void));

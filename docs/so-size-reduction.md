@@ -6,7 +6,7 @@ Analysis of the `libhatter.so` size and concrete strategies to reduce it for And
 
 ## Current State
 
-The counter demo app produces a `.so` of **~80 MB** (after `--strip-debug`). For a minimal counter app this is large — Flutter equivalents ship at ~5-8 MB. The CI size guard in `emulator-all.nix` hard-fails at 120 MB, and `mkAndroidLib` warns at 200 MB (configurable via `soMaxSizeMB`).
+The counter demo app produces a `.so` of **4 MB** for arm64 and 59 MB for armv7a (after `--strip-debug`). Before we had the version script below, it was ~80 MB. For a minimal counter app this is large — Flutter equivalents ship at ~5-8 MB. The CI size guard in `emulator.nix` hard-fails at 120 MB, and `mkAndroidLib` warns at 200 MB (configurable via `soMaxSizeMB`).
 
 ### Why it's large
 
@@ -108,53 +108,7 @@ This still saves the bulk of the reduction by removing text, containers, deepseq
 
 ### 3. Linker version script (export only JNI symbols)
 
-**Estimated reduction: 5-15%**
-
-The `.so` currently exports its full symbol table. Only the `haskell*` JNI entry points (listed as `-u` flags on lines 423-441 of `lib.nix`) need to be visible to the Android runtime. Everything else can be marked `local`, allowing the linker to:
-
-- Discard symbol table entries (smaller `.dynsym`)
-- Inline or merge functions that were only kept because they were exported
-- Apply more aggressive `--gc-sections` (local symbols have no external references to preserve)
-
-**Implementation:**
-
-Create a version script file at `nix/exports.map`:
-
-```
-{
-  global:
-    haskellRunMain;
-    haskellOnLifecycle;
-    haskellRenderUI;
-    haskellOnUIEvent;
-    haskellOnUITextChange;
-    haskellOnPermissionResult;
-    haskellOnSecureStorageResult;
-    haskellOnBleScanResult;
-    haskellOnDialogResult;
-    haskellOnLocationUpdate;
-    haskellOnAuthSessionResult;
-    haskellOnPlatformSignInResult;
-    haskellOnCameraResult;
-    haskellOnVideoFrame;
-    haskellOnAudioChunk;
-    haskellOnBottomSheetResult;
-    haskellOnHttpResult;
-    haskellOnNetworkStatusChange;
-    haskellLogLocale;
-    JNI_OnLoad;
-  local:
-    *;
-};
-```
-
-Add to the GHC link flags:
-
-```nix
--optl-Wl,--version-script=${./exports.map}
-```
-
-**Note:** Consumer apps that add extra JNI exports would need to provide their own version script or extend this one. The `extraJniBridge` parameter could be extended to also accept extra export symbols.
+**Done.** `android/exports.map` lists the functions that Android looks for: `JNI_On*` and `Java_*`. `--gc-sections` keeps everything that a library exports, so it could hardly drop anything before. The `.so` of the counter demo went from 60 MB to 4 MB. In an app with many dependencies, it went from 208 MB to 109 MB, and packed relocations (`--pack-dyn-relocs=android`) took it to 102 MB.
 
 ---
 
@@ -229,7 +183,7 @@ This also removes the `-optl-L${androidPkgs.gmp}/lib` flag and the `libgmp.so` c
 |---|---|---|---|---|
 | 1 | `-split-sections` + `--gc-sections` | 40-60% | Low | Low |
 | 2 | Reduce `--whole-archive` set | 10-30% | Low | Medium |
-| 3 | Linker version script | 5-15% | Low | Low |
+| 3 | Linker version script | Done, 48-93% | Low | Low |
 | 4 | `--strip-all` | 5-10% | Trivial | Low |
 | 5 | `-Os` instead of `-O2` | 10-20% | Trivial | Low |
 | 6 | Native bignum backend | ~1 MB | High | Low |

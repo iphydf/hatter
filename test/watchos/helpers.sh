@@ -8,6 +8,9 @@
 #   LOG_SUBSYSTEM  — me.jappie.hatter (for os_log predicates)
 #   WORK_DIR       — temp dir for log files
 
+# simctl gives this to the apps, which then log each change to a view.
+export SIMCTL_CHILD_HATTER_LOG_CHANGES=1
+
 # dump_ios_log LOGFILE LABEL
 # Dumps recent log lines to stdout for CI visibility.
 dump_ios_log() {

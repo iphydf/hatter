@@ -7,15 +7,25 @@ module Test.Helpers
   , makeSimpleApp
   , testApp
   , viewIsErrorWidget
-  , oneTwoThree
   , captureStderr
+  , callsFor
+  , inCLocale
   ) where
 
-import Data.IORef (readIORef)
-import Foreign.Ptr (Ptr)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Exception (bracket)
+import Data.ByteString qualified as BS
+import Data.Int (Int32)
+import Data.IORef (newIORef)
+import Data.List (isInfixOf)
+import Data.Text qualified as Text
+import Data.Text.Encoding qualified as Text
+import Foreign.Ptr (Ptr, nullPtr)
+import GHC.IO.Encoding (getForeignEncoding, mkTextEncoding, setForeignEncoding)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.IO (stderr, hFlush, openTempFile, hClose)
-import System.Directory (removeFile)
+import System.Directory (getTemporaryDirectory, removeFile)
+import System.IO.Unsafe (unsafePerformIO)
 import Hatter
   ( MobileApp(..)
   , UserState(..)
@@ -23,7 +33,8 @@ import Hatter
   , newActionState
   , runActionM
   )
-import Hatter.AppContext (AppContext(..), newAppContext, freeAppContext, derefAppContext)
+import Hatter.AppContext (AppContext, freeAppContext)
+import Hatter.Entry (currentWidget, newAppContext)
 import Hatter.Lifecycle
   ( LifecycleEvent(..)
   , MobileContext(..)
@@ -41,7 +52,7 @@ withActions :: ActionM a -> IO (a, RenderState)
 withActions actionM = do
   actionState <- newActionState
   result <- runActionM actionState actionM
-  animState <- newAnimationState
+  animState <- newAnimationState =<< newIORef nullPtr
   rs <- newRenderState actionState animState
   pure (result, rs)
 
@@ -66,7 +77,7 @@ makeDummyApp :: (LifecycleEvent -> IO ()) -> IO MobileApp
 makeDummyApp callback = do
   actionState <- newActionState
   pure MobileApp
-    { maContext     = MobileContext { onLifecycle = callback, onError = \_ -> pure () }
+    { maContext     = defaultMobileContext { onLifecycle = callback, onError = \_ -> pure () }
     , maView        = \_userState -> pure (Text TextConfig { tcLabel = "dummy", tcFontConfig = Nothing, tcTextColor = Nothing })
     , maActionState = actionState
     }
@@ -91,62 +102,50 @@ testApp = do
     , maActionState = actionState
     }
 
-oneTwoThree :: [Int]
-oneTwoThree = [1, 2, 3]
-
--- | Helper: check whether the context's view function produces an error widget
+-- | Helper: check whether the context shows an error widget
 -- (a Column whose first child is a Text with "An error occurred").
 viewIsErrorWidget :: Ptr AppContext -> IO Bool
 viewIsErrorWidget ctxPtr = do
-  appCtx <- derefAppContext ctxPtr
-  viewFn <- readIORef (acViewFunction appCtx)
-  let userState = UserState
-        { userPermissionState    = acPermissionState appCtx
-        , userSecureStorageState = acSecureStorageState appCtx
-        , userBleState           = acBleState appCtx
-        , userDialogState        = acDialogState appCtx
-        , userLocationState      = acLocationState appCtx
-        , userAuthSessionState   = acAuthSessionState appCtx
-        , userCameraState        = acCameraState appCtx
-        , userBottomSheetState   = acBottomSheetState appCtx
-        , userHttpState          = acHttpState appCtx
-        , userNetworkStatusState = acNetworkStatusState appCtx
-        , userAnimationState        = acAnimationState appCtx
-        , userPlatformSignInState  = acPlatformSignInState appCtx
-        , userRequestRedraw        = pure ()
-        }
-  widget <- viewFn userState
+  widget <- currentWidget ctxPtr
   case widget of
     Column (LayoutSettings (LayoutItem _ (Text config) : _) _) -> pure (tcLabel config == "An error occurred")
-    Column _                 -> pure False
-    Text _                   -> pure False
-    Button _                 -> pure False
-    TextInput _              -> pure False
-    Image _                  -> pure False
-    WebView _                -> pure False
-    MapView _                -> pure False
-    Row _                    -> pure False
-    Stack _                  -> pure False
-    Styled _ _               -> pure False
-    Animated _ _             -> pure False
+    _ -> pure False
 
--- | Capture stderr output produced during an IO action.
+-- | Get the calls for a node from the output of the UI stub. Other tests write there
+-- at the same time.
+callsFor :: Int32 -> String -> [String]
+callsFor node = filter (\line -> any (`isInfixOf` line) ["(node=" <> show node <> ",", "(parent=" <> show node <> ","]) . lines
+
+-- | Capture stderr output produced during an IO action, as the UTF-8 the
+-- bridges' stubs print. One at a time, as each redirects the process's
+-- stderr; what other tests write meanwhile is captured too.
 captureStderr :: IO a -> IO (a, String)
-captureStderr action = do
+captureStderr action = withMVar capturing $ \() -> do
   hFlush stderr
   oldStderr <- hDuplicate stderr
-  (tmpPath, tmpHandle) <- openTempFile "/tmp" "stderr-capture.txt"
+  tmpDir <- getTemporaryDirectory
+  (tmpPath, tmpHandle) <- openTempFile tmpDir "stderr-capture.txt"
   hDuplicateTo tmpHandle stderr
+  -- On macOS a write from another thread fails while dup2 swaps fd 2, and
+  -- then C prints nothing more until this.
+  c_clearStderrError
   result <- action
   hFlush stderr
   hDuplicateTo oldStderr stderr
   hClose oldStderr
   hClose tmpHandle
-  captured <- readFile tmpPath
-  -- Force the lazy read before removing
-  _ <- evaluate (length captured)
+  captured <- BS.readFile tmpPath
   removeFile tmpPath
-  pure (result, captured)
-  where
-    evaluate :: a -> IO a
-    evaluate x = x `seq` pure x
+  pure (result, Text.unpack (Text.decodeUtf8Lenient captured))
+
+-- | Run an action with C strings encoded as the C locale has them, ASCII.
+inCLocale :: IO a -> IO a
+inCLocale action = do
+  ascii <- mkTextEncoding "ASCII//ROUNDTRIP"
+  bracket getForeignEncoding setForeignEncoding (\_ -> setForeignEncoding ascii >> action)
+
+capturing :: MVar ()
+capturing = unsafePerformIO (newMVar ())
+{-# NOINLINE capturing #-}
+
+foreign import ccall unsafe "hatter_test_clear_stderr_error" c_clearStderrError :: IO ()

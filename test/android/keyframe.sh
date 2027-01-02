@@ -3,7 +3,7 @@
 # tap "Trigger Keyframe" to start the 3-keyframe animation,
 # verify logcat shows expected animation coordinates.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, KEYFRAME_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"
@@ -24,8 +24,9 @@ collect_logcat "keyframe"
 # Verify keyframe triggered
 assert_logcat "$LOGCAT_FILE" "Keyframe triggered" "Keyframe triggered"
 
-# Verify animation callbacks fired (setNumProp for translateX/Y)
-assert_logcat "$LOGCAT_FILE" "setNumProp.*translateX\|setRoot" "Animation rendered"
+# Verify animation callbacks fired: only they set a translateX between the
+# keyframes' 0 and 200
+assert_logcat "$LOGCAT_FILE" 'setNumProp.*translateX=\([1-9]\|[1-9][0-9]\|1[0-9][0-9]\)\.' "Animation rendered"
 
 # Verify no crash
 LOGCAT_ERR="$WORK_DIR/keyframe_logcat_err.txt"

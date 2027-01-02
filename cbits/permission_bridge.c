@@ -10,11 +10,9 @@
  * rather than stored as a global, allowing multiple contexts to coexist.
  */
 
+#include "Hatter.h"
 #include "PermissionBridge.h"
 #include <stdio.h>
-
-/* Haskell FFI export (called from desktop stub to dispatch result back) */
-extern void haskellOnPermissionResult(void *ctx, int32_t requestId, int32_t statusCode);
 
 static void (*g_request_impl)(void *, int32_t, int32_t) = NULL;
 static int32_t (*g_check_impl)(int32_t) = NULL;

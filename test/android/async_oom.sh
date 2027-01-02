@@ -6,7 +6,7 @@
 # APK, launches it, and asserts that the app starts successfully.
 # Expected result: FAIL (the app never starts — proving the bug).
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, ASYNC_OOM_APK, PACKAGE, ACTIVITY, WORK_DIR
 
 # NOTE: we intentionally use set -uo pipefail WITHOUT -e here.

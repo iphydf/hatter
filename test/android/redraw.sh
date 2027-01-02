@@ -2,7 +2,7 @@
 # Android redraw test: install redraw APK, launch app,
 # verify background thread state updates trigger UI re-renders via requestRedraw.
 #
-# Required env vars (set by emulator-all.nix harness):
+# Required env vars (set by emulator.nix harness):
 #   ADB, EMULATOR_SERIAL, REDRAW_APK, PACKAGE, ACTIVITY, WORK_DIR
 set -euo pipefail
 source "$(dirname "$0")/helpers.sh"

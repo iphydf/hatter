@@ -10,15 +10,13 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include "Hatter.h"
 #include "DialogBridge.h"
 #include "JniBridge.h"
 
 #define LOG_TAG "DialogBridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-/* Haskell FFI export (dispatches result back to Haskell callback) */
-extern void haskellOnDialogResult(void *ctx, int32_t requestId, int32_t actionCode);
 
 /* ---- Global state (valid only on the UI thread) ---- */
 static JNIEnv  *g_env         = NULL;
@@ -74,9 +72,10 @@ void setup_android_dialog_bridge(JNIEnv *env, jobject activity, void *haskellCtx
     g_env = env;
     g_haskell_ctx = haskellCtx;
 
-    if (!g_activity) {
-        g_activity = (*env)->NewGlobalRef(env, activity);
+    if (g_activity) {
+        (*env)->DeleteGlobalRef(env, g_activity);
     }
+    g_activity = (*env)->NewGlobalRef(env, activity);
 
     jclass actClass = (*env)->GetObjectClass(env, activity);
 
